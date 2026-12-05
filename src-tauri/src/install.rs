@@ -533,6 +533,45 @@ pub fn move_entry(source: &Path, destination: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Rename the given entries in the given order to `10_`, `20_`, … prefixes.
+/// Two-phase temp renames make swaps safe.
+pub fn apply_order(custom_dir: &Path, ordered: &[PathBuf]) -> Result<Vec<String>, AppError> {
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut items: Vec<(PathBuf, String)> = Vec::new();
+    for path in ordered {
+        let name = path
+            .file_name()
+            .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
+            .to_string_lossy()
+            .to_string();
+        items.push((path.clone(), steam::base_name(&name)));
+    }
+
+    let mut temps: Vec<PathBuf> = Vec::new();
+    for (index, (path, _)) in items.iter().enumerate() {
+        let temp = custom_dir.join(format!(".mf-reorder-{index}"));
+        if temp.exists() {
+            let _ = fs::remove_dir_all(&temp);
+        }
+        fs::rename(path, &temp)?;
+        temps.push(temp);
+    }
+
+    let mut result = Vec::new();
+    for (index, ((_, base), temp)) in items.into_iter().zip(temps).enumerate() {
+        let prefix = 10 + (index as u32) * 10;
+        let base = if base.is_empty() { "mod".to_string() } else { base };
+        let target = custom_dir.join(format!("{prefix:02}_{base}"));
+        fs::rename(&temp, &target)?;
+        result.push(steam::path_string(steam::tidy_path(&target)));
+    }
+
+    Ok(result)
+}
+
 fn next_order_prefix(custom_dir: &Path) -> u32 {
     let mut max = 0u32;
     if let Ok(entries) = fs::read_dir(custom_dir) {

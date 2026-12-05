@@ -1,6 +1,8 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+
 import { cn } from "../lib/format";
 import type { Tf2State } from "../lib/types";
-import { RefreshIcon, SearchIcon } from "./icons";
+import { PlayIcon, RefreshIcon, SearchIcon } from "./icons";
 
 export default function Topbar({
   query,
@@ -44,6 +46,18 @@ export default function Topbar({
       </div>
 
       <div className="flex items-center gap-2">
+        {tf2.tf2Path && (
+          <button
+            type="button"
+            onClick={() => void openUrl("steam://rungameid/440").catch(() => undefined)}
+            title="Launch Team Fortress 2"
+            className="flex h-9 items-center gap-1.5 rounded-lg bg-ember-500 px-3 text-[12px] font-semibold text-ink-950 transition hover:bg-ember-400"
+          >
+            <PlayIcon className="h-3.5 w-3.5" />
+            Play
+          </button>
+        )}
+
         <span
           className={cn(
             "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium",

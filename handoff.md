@@ -44,6 +44,13 @@ section first, then §2–§7 for the research.
 - **Verified** against a throwaway TF2-shaped directory with two mods sharing `materials/.../skin.vmt`:
   conflicts detected (winner = 10_alpha), drag reorder swapped the folders to `10_alpha`/`20_beta` and the
   winner flipped accordingly.
+- **Profiles** — `profiles.json` in the app data dir stores named snapshots: entries keyed by
+  `gamebanana:<modId>` (or `folder:<base>` for unmanaged mods) with enabled state and order. Applying a profile
+  enables exactly its mods, disables everything else (moves to the stash) and restores order via the same rename
+  helper as drag-reorder. UI: Profiles page with save/apply/delete; **Play** in the top bar launches
+  `steam://rungameid/440`.
+- **Verified** profiles against a throwaway TF2 tree with three mods: saved a profile, disabled two, applied it
+  (both re-enabled, prefixes back to 10/20/30) and an extra fourth mod was disabled by the apply.
 - **NSFW** — hidden or blurred per settings; `_bHasContentRatings` fallback in lists.
 - **Installed scanner** — `tf/custom` folders + `.vpk` files, sizes, "managed" detection via `manifest.json`,
   `workshop/` excluded. Each entry also gets best-effort **class attribution**: tokens in the entry name, plus
@@ -116,10 +123,11 @@ section first, then §2–§7 for the research.
 
 ### Next actions
 
-1. **Profiles + launch** — named enabled/order sets, modded/vanilla launch (stash + restore on exit), Steam
-   launch options, `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
-2. RAR support (7z/zip/VPK are in), update checks against `_tsDateUpdated`.
-3. Then sources: mastercomfig, huds.tf, tf2huds.dev.
+1. **Modded/vanilla launch** — vanilla = stash all enabled mods with a restore marker, launch, restore when the
+   game exits or on next app start (careful with crashes).
+2. `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
+3. RAR support (7z/zip/VPK are in), update checks against `_tsDateUpdated`.
+4. Then sources: mastercomfig, huds.tf, tf2huds.dev.
 
 ---
 

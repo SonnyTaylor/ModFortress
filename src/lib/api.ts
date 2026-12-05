@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   AppStatus,
+  ApplyProfileReport,
   BrowsePage,
   CategoryNode,
   ConflictReport,
   InstallReport,
   InstalledEntry,
   ModDetail,
+  Profile,
   SearchPage,
   SectionInfo,
   Settings,
@@ -64,4 +66,8 @@ export const api = {
   uninstallMod: (path: string) => call<void>("uninstall_mod", { path }),
   modConflicts: () => call<ConflictReport>("mod_conflicts"),
   setModOrder: (paths: string[]) => call<string[]>("set_mod_order", { paths }),
+  listProfiles: () => call<Profile[]>("list_profiles"),
+  saveProfile: (name: string) => call<Profile>("save_profile", { name }),
+  applyProfile: (id: string) => call<ApplyProfileReport>("apply_profile", { id }),
+  deleteProfile: (id: string) => call<void>("delete_profile", { id }),
 };

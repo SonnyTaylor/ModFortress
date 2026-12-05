@@ -4,6 +4,7 @@ mod error;
 mod gamebanana;
 mod install;
 mod models;
+mod profiles;
 mod settings;
 mod steam;
 mod util;
@@ -57,6 +58,10 @@ pub fn run() {
             commands::uninstall_mod,
             commands::mod_conflicts,
             commands::set_mod_order,
+            commands::list_profiles,
+            commands::save_profile,
+            commands::apply_profile,
+            commands::delete_profile,
             commands::browse,
             commands::search,
             commands::mod_detail,

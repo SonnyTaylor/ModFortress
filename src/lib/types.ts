@@ -202,6 +202,25 @@ export interface ConflictReport {
   totalFiles: number;
 }
 
+export interface ProfileEntry {
+  key: string;
+  order: number;
+  enabled: boolean;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  createdAt: number;
+  entries: ProfileEntry[];
+}
+
+export interface ApplyProfileReport {
+  enabled: number;
+  disabled: number;
+  missing: number;
+}
+
 export interface Settings {
   tf2Path: string | null;
   showNsfw: boolean;

@@ -167,6 +167,17 @@ pub fn tidy_path(path: &Path) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// Folder name without the numeric load-order prefix (`10_`, `20_`, …).
+pub fn base_name(folder: &str) -> String {
+    let digits = folder.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    if digits.len() != folder.len() {
+        if let Some(rest) = digits.strip_prefix('_') {
+            return rest.to_string();
+        }
+    }
+    folder.to_string()
+}
+
 fn normalize_game_root(raw: &str) -> Option<PathBuf> {
     let path = PathBuf::from(raw.trim().trim_matches('"'));
     if is_tf2_root(&path) {

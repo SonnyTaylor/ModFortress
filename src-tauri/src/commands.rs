@@ -8,6 +8,7 @@ use crate::error::AppError;
 use crate::gamebanana;
 use crate::install::{self, InstallReport};
 use crate::models::{self, BrowsePage, CategoryNode, ModDetail, SearchPage, SectionInfo};
+use crate::profiles;
 use crate::settings::Settings;
 use crate::steam::{self, InstalledEntry, Tf2State};
 use crate::AppState;
@@ -164,7 +165,7 @@ pub async fn set_mod_order(
     let custom = current_custom(&state)?;
     let custom_canonical = std::fs::canonicalize(&custom)?;
 
-    let mut items: Vec<(PathBuf, String)> = Vec::new();
+    let mut ordered: Vec<PathBuf> = Vec::new();
     for raw in &paths {
         let canonical = std::fs::canonicalize(PathBuf::from(raw))
             .map_err(|_| AppError::NotFound(format!("{raw} no longer exists")))?;
@@ -173,35 +174,40 @@ pub async fn set_mod_order(
                 "refusing to reorder a path outside tf/custom".to_string(),
             ));
         }
-        let name = canonical
-            .file_name()
-            .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
-            .to_string_lossy()
-            .to_string();
-        items.push((canonical, strip_order_prefix(&name)));
+        ordered.push(canonical);
     }
 
-    // Two-phase rename so swaps can never collide.
-    let mut temps: Vec<PathBuf> = Vec::new();
-    for (index, (path, _)) in items.iter().enumerate() {
-        let temp = custom_canonical.join(format!(".mf-reorder-{index}"));
-        if temp.exists() {
-            let _ = std::fs::remove_dir_all(&temp);
-        }
-        std::fs::rename(path, &temp)?;
-        temps.push(temp);
-    }
+    install::apply_order(&custom_canonical, &ordered)
+}
 
-    let mut result = Vec::new();
-    for (index, ((_, base), temp)) in items.into_iter().zip(temps).enumerate() {
-        let prefix = 10 + (index as u32) * 10;
-        let base = if base.is_empty() { "mod".to_string() } else { base };
-        let target = custom_canonical.join(format!("{prefix:02}_{base}"));
-        std::fs::rename(&temp, &target)?;
-        result.push(steam::path_string(steam::tidy_path(&target)));
-    }
+#[tauri::command]
+pub async fn list_profiles(state: State<'_, AppState>) -> Result<Vec<profiles::Profile>, AppError> {
+    Ok(profiles::load(&state.data_dir).profiles)
+}
 
-    Ok(result)
+#[tauri::command]
+pub async fn save_profile(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<profiles::Profile, AppError> {
+    let custom = current_custom(&state)?;
+    let stash = state.data_dir.join("stash");
+    profiles::save_current(&state.data_dir, &name, &custom, &stash)
+}
+
+#[tauri::command]
+pub async fn apply_profile(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<profiles::ApplyReport, AppError> {
+    let custom = current_custom(&state)?;
+    let stash = state.data_dir.join("stash");
+    profiles::apply(&state.data_dir, &id, &custom, &stash)
+}
+
+#[tauri::command]
+pub async fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+    profiles::delete(&state.data_dir, &id)
 }
 
 fn order_key(path: &str) -> (u32, String) {
@@ -214,16 +220,6 @@ fn order_key(path: &str) -> (u32, String) {
         prefix.parse::<u32>().unwrap_or(u32::MAX),
         rest.to_ascii_lowercase(),
     )
-}
-
-fn strip_order_prefix(name: &str) -> String {
-    let digits = name.trim_start_matches(|ch: char| ch.is_ascii_digit());
-    if digits.len() != name.len() {
-        if let Some(rest) = digits.strip_prefix('_') {
-            return rest.to_string();
-        }
-    }
-    name.to_string()
 }
 
 fn current_custom(state: &AppState) -> Result<PathBuf, AppError> {

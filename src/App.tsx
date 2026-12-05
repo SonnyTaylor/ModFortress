@@ -6,6 +6,7 @@ import Browse from "./components/Browse";
 import InstallTray from "./components/InstallTray";
 import Installed from "./components/Installed";
 import Locker from "./components/Locker";
+import Profiles from "./components/Profiles";
 import SettingsView from "./components/SettingsView";
 import Sidebar, { type Route } from "./components/Sidebar";
 import Topbar from "./components/Topbar";
@@ -143,6 +144,7 @@ export default function App() {
                 onOpenSettings={() => setRoute("settings")}
               />
             )}
+            {route === "profiles" && <Profiles />}
             {route === "settings" && (
               <SettingsView status={status} settings={settings} onSaved={handleSettingsSaved} />
             )}

@@ -26,6 +26,9 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 - **Conflict detection** — every installed mod's file list is indexed (folder walks and VPK directory trees) in
   SQLite; overlapping paths are grouped with the winning mod, shown as a per-mod overlap badge and an expandable
   "N overlapping files" panel.
+- **Profiles** — save the current enabled set + load order as a named profile and re-apply it later; applying
+  enables exactly the profile's mods, disables everything else and restores the ordering.
+- **Play** — launches Team Fortress 2 through Steam from the top bar.
 - **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
   stars and live counts. Opening a class lists the mods installed in `tf/custom` for it (attributed by name and
   by `models/player/<class>` paths inside folders and VPK trees), and **Browse more skins** jumps to Browse with
@@ -46,10 +49,12 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ![Load-order conflicts](docs/screenshots/conflicts.jpg)
 
+![Profiles](docs/screenshots/profiles.jpg)
+
 ## Not built yet
 
-Profiles, modded/vanilla launch, `modfortress://` one-click installs, RAR archives, update checks, the offline
-catalogue mirror, VPK merge. See [Roadmap](#roadmap).
+Modded/vanilla launch, `modfortress://` one-click installs, RAR archives, update checks, the offline catalogue
+mirror, VPK merge. See [Roadmap](#roadmap).
 
 ## Stack
 
@@ -129,8 +134,8 @@ Verified live against game id **297** (Team Fortress 2):
 guarding → payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → enable/disable
 (stash) → uninstall.
 
-**v0.3 — managing state (in progress).** Drag ordering and the conflict index ("shadowed by", winner per file)
-are in. Next: profiles, modded/vanilla launch, `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
+**v0.3 — managing state (in progress).** Drag ordering, the conflict index ("winner per file") and saved profiles
+are in. Next: modded/vanilla launch, then `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
 
 **v0.4 — sources beyond GameBanana.**
 

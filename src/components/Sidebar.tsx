@@ -2,14 +2,15 @@ import type { ComponentType } from "react";
 
 import { cn } from "../lib/format";
 import type { Tf2State } from "../lib/types";
-import { BoxIcon, GridIcon, ShirtIcon, SlidersIcon } from "./icons";
+import { BookmarkIcon, BoxIcon, GridIcon, ShirtIcon, SlidersIcon } from "./icons";
 
-export type Route = "browse" | "locker" | "installed" | "settings";
+export type Route = "browse" | "locker" | "installed" | "profiles" | "settings";
 
 const NAV: { id: Route; label: string; icon: ComponentType<{ className?: string }> }[] = [
   { id: "browse", label: "Browse", icon: GridIcon },
   { id: "locker", label: "Locker", icon: ShirtIcon },
   { id: "installed", label: "Installed", icon: BoxIcon },
+  { id: "profiles", label: "Profiles", icon: BookmarkIcon },
   { id: "settings", label: "Settings", icon: SlidersIcon },
 ];
 

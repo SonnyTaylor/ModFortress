@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "./lib/api";
-import type { AppStatus, Settings } from "./lib/types";
+import type { AppStatus, BrowsePreset, Settings } from "./lib/types";
 import Browse from "./components/Browse";
 import Installed from "./components/Installed";
 import Locker from "./components/Locker";
@@ -19,6 +19,8 @@ export default function App() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [refreshToken, setRefreshToken] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  // Locker (and future views) can hand Browse a category filter.
+  const [browsePreset, setBrowsePreset] = useState<BrowsePreset | null>(null);
 
   const boot = useCallback(async () => {
     setBootError(null);
@@ -53,13 +55,29 @@ export default function App() {
 
   const handleQuery = (value: string) => {
     setQuery(value);
-    if (value.trim()) setRoute("browse");
+    if (value.trim()) {
+      setBrowsePreset(null);
+      setRoute("browse");
+    }
   };
+
+  // Entering Browse from the sidebar should not re-apply the last Locker filter.
+  const navigate = useCallback((next: Route) => {
+    if (next === "browse") setBrowsePreset(null);
+    setRoute(next);
+  }, []);
 
   const handleSettingsSaved = (next: Settings) => {
     setSettings(next);
     void boot();
   };
+
+  const browseClass = useCallback((categoryId: number, label: string) => {
+    setQuery("");
+    setDebouncedQuery("");
+    setBrowsePreset({ section: "Mod", categoryId, label, nonce: Date.now() });
+    setRoute("browse");
+  }, []);
 
   if (bootError) {
     return (
@@ -91,7 +109,7 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <Sidebar
           route={route}
-          onNavigate={setRoute}
+          onNavigate={navigate}
           tf2={status.tf2}
           version={status.version}
           onOpenSettings={() => setRoute("settings")}
@@ -109,9 +127,14 @@ export default function App() {
 
           <main className="min-h-0 flex-1 overflow-hidden">
             {route === "browse" && (
-              <Browse settings={settings} query={debouncedQuery} refreshToken={refreshToken} />
+              <Browse
+                settings={settings}
+                query={debouncedQuery}
+                refreshToken={refreshToken}
+                preset={browsePreset}
+              />
             )}
-            {route === "locker" && <Locker settings={settings} />}
+            {route === "locker" && <Locker onBrowseClass={browseClass} />}
             {route === "installed" && (
               <Installed
                 tf2={status.tf2}

@@ -18,9 +18,9 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 - **Mod details** — screenshot gallery, plain-text description, file list with size, MD5, AV verdict,
   archive-analysis warnings (`contains_exe`), requirements, and direct download links.
 - **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
-  stars and live counts, then a per-class page with an **Installed** tab (mods found in `tf/custom`, attributed
-  to classes by name and by `models/player/<class>` paths inside folders and VPK trees) and a **Browse skins**
-  tab with a big 2D preview stage, gallery, captions, stats and download/open actions.
+  stars and live counts. Opening a class lists the mods installed in `tf/custom` for it (attributed by name and
+  by `models/player/<class>` paths inside folders and VPK trees), and **Browse more skins** jumps to Browse with
+  that class's category filter applied as a removable chip.
 - **NSFW handling** — hidden or blurred per Settings; list views fall back to `_bHasContentRatings`.
 - **`tf/custom` scanner** — lists installed folders and `.vpk` files with sizes; `workshop/` is ignored.
 - **Local caching** — SQLite (WAL) response cache with TTLs (5 min listings, 1 h details, 24 h categories).
@@ -28,6 +28,8 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 ![Mod details](docs/screenshots/detail.jpg)
 
 ![Locker](docs/screenshots/locker.jpg)
+
+![Locker class page](docs/screenshots/locker-class.jpg)
 
 ## Not built yet
 

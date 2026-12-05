@@ -32,9 +32,9 @@ section first, then §2–§7 for the research.
   `models/player/<class>` paths found by walking folders (bounded) or scanning the first 4 MB of a VPK (the VPK
   tree sits right after the header). Verified end-to-end against a throwaway TF2-shaped directory.
 - **Locker** — Grimoire-style: a grid of the nine classes + All Class with portraits, favourite stars and
-  installed/skin counts; a per-class page with an **Installed** tab (attributed `tf/custom` entries + details +
-  reveal-in-Explorer) and a **Browse skins** tab (class category from the GameBanana tree, big 2D preview with
-  gallery, NSFW click-to-reveal, downloads). Empty installed tab offers "Browse more skins".
+  installed/skin counts; a class page lists `tf/custom` entries attributed to that class (details +
+  reveal-in-Explorer) and **Browse more skins** navigates to Browse with that class's category applied as a
+  removable chip (and the category rail scrolls to/highlights it).
 - **SQLite cache** — TTLs: listings/search 5 min, detail 1 h, category trees 24 h; catalogue-mirror tables
   (`catalog_items`, FTS5, `sync_state`) already migrated for the future mirror.
 - **Theming** — TF2 Build font (provided by the user), warm charcoal palette, RED/gold/BLU top stripe,

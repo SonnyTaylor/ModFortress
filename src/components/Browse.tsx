@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../lib/api";
 import { cn, formatCount } from "../lib/format";
-import type { CategoryNode, ModSummary, Section, Settings } from "../lib/types";
+import type { BrowsePreset, CategoryNode, ModSummary, Section, Settings } from "../lib/types";
 import { SECTIONS, SORTS } from "../lib/types";
 import CategoryRail from "./CategoryRail";
 import ModCard from "./ModCard";
 import ModDetailPanel from "./ModDetailPanel";
 import { EmptyState, ErrorBanner, Spinner } from "./ui";
+import { CloseIcon } from "./icons";
 
 function normalizeSection(value: string | undefined): Section {
   const match = SECTIONS.find((section) => section.id === value);
@@ -22,10 +23,12 @@ export default function Browse({
   settings,
   query,
   refreshToken,
+  preset,
 }: {
   settings: Settings;
   query: string;
   refreshToken: number;
+  preset?: BrowsePreset | null;
 }) {
   const [section, setSection] = useState<Section>(() => normalizeSection(settings.defaultSection));
   const [sort, setSort] = useState(settings.defaultSort || "Generic_MostLiked");
@@ -45,6 +48,13 @@ export default function Browse({
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const searchMode = query.trim().length > 0;
   const [retryToken, setRetryToken] = useState(0);
+
+  // Apply a filter handed over from the Locker (e.g. "The Scout" skins).
+  useEffect(() => {
+    if (!preset) return;
+    setSection(preset.section);
+    setCategoryId(preset.categoryId);
+  }, [preset?.nonce, preset]);
 
   // Reset the list whenever the query/filter changes.
   useEffect(() => {
@@ -141,6 +151,19 @@ export default function Browse({
   const isNsfwRecord = (record: ModSummary) =>
     record.isNsfw === true || record.hasContentRatings === true;
 
+  const activeCategoryName = useMemo(() => {
+    if (categoryId == null) return null;
+    const findNode = (nodes: CategoryNode[]): CategoryNode | null => {
+      for (const node of nodes) {
+        if (node.id === categoryId) return node;
+        const found = findNode(node.children);
+        if (found) return found;
+      }
+      return null;
+    };
+    return findNode(categories)?.name ?? preset?.label ?? "Category";
+  }, [categoryId, categories, preset?.label]);
+
   const visibleRecords = settings.showNsfw
     ? records
     : records.filter((record) => !isNsfwRecord(record));
@@ -182,6 +205,20 @@ export default function Browse({
                 );
               })}
             </div>
+
+            {categoryId != null && (
+              <span className="flex items-center gap-1 rounded-md border border-ember-500/25 bg-ember-500/10 py-1 pl-2 pr-1 text-[11px] font-medium text-ember-300">
+                <span className="max-w-[160px] truncate">{activeCategoryName}</span>
+                <button
+                  type="button"
+                  onClick={() => setCategoryId(null)}
+                  aria-label="Clear category filter"
+                  className="rounded p-0.5 transition hover:bg-ember-500/20"
+                >
+                  <CloseIcon className="h-3 w-3" />
+                </button>
+              </span>
+            )}
 
             <select
               value={sort}

@@ -161,6 +161,14 @@ export interface Settings {
 
 export type Section = "Mod" | "Sound" | "Spray" | "Script";
 
+/** A category filter handed from Locker (or elsewhere) to the Browse view. */
+export interface BrowsePreset {
+  section: Section;
+  categoryId: number;
+  label: string;
+  nonce: number;
+}
+
 export const SECTIONS: { id: Section; label: string }[] = [
   { id: "Mod", label: "Mods" },
   { id: "Sound", label: "Sounds" },

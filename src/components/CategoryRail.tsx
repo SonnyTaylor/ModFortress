@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "../lib/format";
 import type { CategoryNode } from "../lib/types";
@@ -45,6 +45,7 @@ function Branch({
           "group flex items-center rounded-md pr-1 transition",
           active ? "bg-ember-500/12" : "hover:bg-white/[0.04]",
         )}
+        data-category-id={node.id}
       >
         <button
           type="button"
@@ -109,6 +110,18 @@ export default function CategoryRail({
   activeId: number | null;
   onSelect: (id: number | null) => void;
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep the active category visible when it was chosen outside the rail
+  // (e.g. "Browse more skins" in the Locker). Runs again when the tree lands.
+  useEffect(() => {
+    if (activeId == null || !listRef.current) return;
+    const target = listRef.current.querySelector<HTMLElement>(
+      `[data-category-id="${activeId}"]`,
+    );
+    target?.scrollIntoView({ block: "center" });
+  }, [activeId, categories]);
+
   return (
     <div className="flex w-[238px] shrink-0 flex-col border-r border-white/5 bg-ink-950/40">
       <div className="flex items-center justify-between px-4 pb-2 pt-3.5">
@@ -126,7 +139,7 @@ export default function CategoryRail({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
         <button
           type="button"
           onClick={() => onSelect(null)}

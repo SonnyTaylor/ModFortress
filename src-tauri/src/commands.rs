@@ -1,9 +1,12 @@
 //! Tauri commands: the entire IPC surface of the app.
 
-use tauri::State;
+use std::path::{Path, PathBuf};
+
+use tauri::{AppHandle, State};
 
 use crate::error::AppError;
 use crate::gamebanana;
+use crate::install::{self, InstallReport};
 use crate::models::{self, BrowsePage, CategoryNode, ModDetail, SearchPage, SectionInfo};
 use crate::settings::Settings;
 use crate::steam::{self, InstalledEntry, Tf2State};
@@ -64,12 +67,137 @@ pub async fn save_settings(
 pub async fn scan_custom(state: State<'_, AppState>) -> Result<Vec<InstalledEntry>, AppError> {
     let settings = state.settings.read().unwrap().clone();
     let tf2 = Tf2State::detect(settings.tf2_path.as_deref());
-    let Some(custom_path) = tf2.custom_path else {
-        return Ok(Vec::new());
-    };
-    let entries = steam::scan_custom(std::path::Path::new(&custom_path))
-        .map_err(|err| AppError::Io(format!("could not read {custom_path}: {err}")))?;
+
+    let mut entries = Vec::new();
+    if let Some(custom_path) = tf2.custom_path.as_deref() {
+        entries.extend(
+            steam::scan_custom(Path::new(custom_path))
+                .map_err(|err| AppError::Io(format!("could not read {custom_path}: {err}")))?,
+        );
+    }
+    let stash = state.data_dir.join("stash");
+    entries.extend(
+        steam::scan_stash(&stash)
+            .map_err(|err| AppError::Io(format!("could not read the stash: {err}")))?,
+    );
+
+    entries.sort_by(|a, b| {
+        b.enabled
+            .cmp(&a.enabled)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
     Ok(entries)
+}
+
+fn current_custom(state: &AppState) -> Result<PathBuf, AppError> {
+    let settings = state.settings.read().unwrap().clone();
+    Tf2State::detect(settings.tf2_path.as_deref())
+        .custom_path
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            AppError::Other(
+                "Team Fortress 2 was not found — set the game path in Settings first".to_string(),
+            )
+        })
+}
+
+#[tauri::command]
+pub async fn install_mod(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+    section: String,
+    mod_id: i64,
+    file_id: i64,
+) -> Result<InstallReport, AppError> {
+    let custom = current_custom(&state)?;
+    install::install(
+        &app,
+        &state.gb,
+        &custom,
+        install::InstallRequest {
+            job_id,
+            section,
+            mod_id,
+            file_id,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_mod_enabled(
+    state: State<'_, AppState>,
+    path: String,
+    enabled: bool,
+) -> Result<String, AppError> {
+    let custom = current_custom(&state)?;
+    let stash = state.data_dir.join("stash");
+    std::fs::create_dir_all(&stash)?;
+
+    let source = PathBuf::from(&path);
+    let source_canonical = std::fs::canonicalize(&source)
+        .map_err(|_| AppError::NotFound(format!("{path} no longer exists")))?;
+    let custom_canonical = std::fs::canonicalize(&custom)?;
+    let stash_canonical = std::fs::canonicalize(&stash)?;
+
+    let inside_custom = source_canonical.starts_with(&custom_canonical);
+    let inside_stash = source_canonical.starts_with(&stash_canonical);
+    if !inside_custom && !inside_stash {
+        return Err(AppError::InvalidInput(
+            "refusing to move a path outside tf/custom".to_string(),
+        ));
+    }
+    if (inside_custom && enabled) || (inside_stash && !enabled) {
+        return Ok(steam::path_string(&source_canonical));
+    }
+
+    let name = source_canonical
+        .file_name()
+        .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
+        .to_os_string();
+    let target = if enabled {
+        custom_canonical.join(&name)
+    } else {
+        stash_canonical.join(&name)
+    };
+    if target.exists() {
+        return Err(AppError::Other(
+            "a mod with that folder name already exists in the target location".to_string(),
+        ));
+    }
+
+    install::move_entry(&source_canonical, &target)?;
+    Ok(steam::path_string(&target))
+}
+
+#[tauri::command]
+pub async fn uninstall_mod(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let custom = current_custom(&state)?;
+    let stash = state.data_dir.join("stash");
+
+    let source = PathBuf::from(&path);
+    let source_canonical = std::fs::canonicalize(&source)
+        .map_err(|_| AppError::NotFound(format!("{path} no longer exists")))?;
+    let custom_canonical = std::fs::canonicalize(&custom).ok();
+    let stash_canonical = std::fs::canonicalize(&stash).ok();
+
+    let allowed = [custom_canonical, stash_canonical]
+        .into_iter()
+        .flatten()
+        .any(|root| source_canonical.starts_with(&root) && source_canonical != root);
+    if !allowed {
+        return Err(AppError::InvalidInput(
+            "refusing to delete a path outside tf/custom".to_string(),
+        ));
+    }
+
+    if source_canonical.is_dir() {
+        std::fs::remove_dir_all(&source_canonical)?;
+    } else {
+        std::fs::remove_file(&source_canonical)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

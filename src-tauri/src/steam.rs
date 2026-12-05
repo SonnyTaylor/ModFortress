@@ -32,6 +32,19 @@ const CLASS_TOKENS: [(&str, &str); 11] = [
     ("spy", "spy"),
 ];
 
+/// Manifest fields surfaced to the UI (the full manifest stays on disk).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestSummary {
+    pub mod_id: i64,
+    pub section: String,
+    pub mod_name: String,
+    pub thumbnail: Option<String>,
+    pub order: Option<u32>,
+    pub profile_url: Option<String>,
+    pub installed_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledEntry {
@@ -41,8 +54,11 @@ pub struct InstalledEntry {
     pub size_bytes: Option<u64>,
     pub modified: Option<i64>,
     pub managed: bool,
+    pub enabled: bool,
     /// Best-effort class attribution (folder/file names + `models/player/<class>` paths).
     pub classes: Vec<String>,
+    /// Parsed `manifest.json` when the mod was installed by ModFortress.
+    pub manifest: Option<ManifestSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,8 +283,23 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// Entries directly inside `tf/custom` — folders and `.vpk` files.
 pub fn scan_custom(custom: &Path) -> Result<Vec<InstalledEntry>, std::io::Error> {
+    scan_entries(custom, true)
+}
+
+/// Entries in the local stash (mods the user disabled).
+pub fn scan_stash(stash: &Path) -> Result<Vec<InstalledEntry>, std::io::Error> {
+    scan_entries(stash, false)
+}
+
+fn scan_entries(root: &Path, enabled: bool) -> Result<Vec<InstalledEntry>, std::io::Error> {
     let mut entries = Vec::new();
-    for entry in fs::read_dir(custom)? {
+    let read_dir = match fs::read_dir(root) {
+        Ok(read_dir) => read_dir,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(entries),
+        Err(err) => return Err(err),
+    };
+
+    for entry in read_dir {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         // `workshop/` is TF2's own subscribed-content cache, not a user mod.
@@ -284,8 +315,11 @@ pub fn scan_custom(custom: &Path) -> Result<Vec<InstalledEntry>, std::io::Error>
             .map(|duration| duration.as_secs() as i64);
 
         if metadata.is_dir() {
+            let manifest = read_manifest(&path);
             entries.push(InstalledEntry {
-                managed: path.join("manifest.json").exists(),
+                managed: manifest.is_some(),
+                manifest,
+                enabled,
                 classes: detect_classes(&path, &name, "folder"),
                 name,
                 path: path_string(&path),
@@ -301,6 +335,8 @@ pub fn scan_custom(custom: &Path) -> Result<Vec<InstalledEntry>, std::io::Error>
         {
             entries.push(InstalledEntry {
                 managed: false,
+                manifest: None,
+                enabled,
                 classes: detect_classes(&path, &name, "vpk"),
                 name,
                 path: path_string(&path),
@@ -313,6 +349,26 @@ pub fn scan_custom(custom: &Path) -> Result<Vec<InstalledEntry>, std::io::Error>
 
     entries.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
     Ok(entries)
+}
+
+fn read_manifest(dir: &Path) -> Option<ManifestSummary> {
+    let text = fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(ManifestSummary {
+        mod_id: value.get("modId")?.as_i64()?,
+        section: value.get("section")?.as_str()?.to_string(),
+        mod_name: value.get("modName")?.as_str()?.to_string(),
+        thumbnail: value
+            .get("thumbnail")
+            .and_then(|item| item.as_str())
+            .map(str::to_string),
+        order: value.get("order").and_then(|item| item.as_u64()).map(|value| value as u32),
+        profile_url: value
+            .get("profileUrl")
+            .and_then(|item| item.as_str())
+            .map(str::to_string),
+        installed_at: value.get("installedAt").and_then(|item| item.as_i64()),
+    })
 }
 
 fn dir_size(path: &Path, depth: u32) -> u64 {
@@ -343,7 +399,7 @@ fn dir_size(path: &Path, depth: u32) -> u64 {
 /// number of files looking for `models/player/<class>` style paths, and for
 /// VPKs scans the first few MB — the VPK tree lives right after the header, so
 /// the class paths are almost certainly in that window.
-fn detect_classes(path: &Path, name: &str, kind: &str) -> Vec<String> {
+pub fn detect_classes(path: &Path, name: &str, kind: &str) -> Vec<String> {
     let mut found = BTreeSet::new();
     let lower_name = name.to_ascii_lowercase();
     for (token, class) in CLASS_TOKENS {

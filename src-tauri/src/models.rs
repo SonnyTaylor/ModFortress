@@ -457,7 +457,7 @@ pub fn parse_search(value: &Value, query: &str, page: u32) -> SearchPage {
 }
 
 pub fn parse_detail(value: &Value, section: &str, id: i64) -> Option<ModDetail> {
-    let summary = parse_summary(value, section).or_else(|| {
+    let mut summary = parse_summary(value, section).or_else(|| {
         // Detail responses may omit `_idRow` when `_csvProperties` is partial.
         s(value, "_sName").map(|name| ModSummary {
             id,
@@ -479,6 +479,11 @@ pub fn parse_detail(value: &Value, section: &str, id: i64) -> Option<ModDetail> 
             is_obsolete: b(value, "_bIsObsolete").unwrap_or(false),
         })
     })?;
+
+    // Detail responses carry `_aCategory` rather than the list-only `_aSubCategory`.
+    if summary.category.is_none() {
+        summary.category = category_ref(value.get("_aCategory"));
+    }
 
     let images = images_from(value.get("_aPreviewMedia"));
     let mut files = parse_files(value.get("_aFiles"));

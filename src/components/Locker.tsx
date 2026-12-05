@@ -334,13 +334,22 @@ export default function Locker({
                   >
                     <span
                       className={cn(
-                        "flex h-10 w-10 shrink-0 items-center justify-center rounded-md",
-                        entry.kind === "vpk"
-                          ? "bg-sky-500/10 text-sky-300"
-                          : "bg-ember-500/10 text-ember-400",
+                        "flex shrink-0 items-center justify-center overflow-hidden rounded-md",
+                        entry.manifest?.thumbnail
+                          ? "h-10 w-16"
+                          : entry.kind === "vpk"
+                            ? "h-10 w-10 bg-sky-500/10 text-sky-300"
+                            : "h-10 w-10 bg-ember-500/10 text-ember-400",
                       )}
                     >
-                      {entry.kind === "vpk" ? (
+                      {entry.manifest?.thumbnail ? (
+                        <img
+                          src={entry.manifest.thumbnail}
+                          alt=""
+                          loading="lazy"
+                          className="h-full w-full object-cover ring-1 ring-black/40"
+                        />
+                      ) : entry.kind === "vpk" ? (
                         <span className="text-[10px] font-bold tracking-wide">VPK</span>
                       ) : (
                         <FolderIcon className="h-4 w-4" />
@@ -349,9 +358,10 @@ export default function Locker({
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
                         <span className="truncate text-[12.5px] font-medium text-zinc-100">
-                          {entry.name}
+                          {entry.manifest?.modName ?? entry.name}
                         </span>
                         {entry.managed && <Badge tone="accent">managed</Badge>}
+                        {!entry.enabled && <Badge tone="warn">disabled</Badge>}
                       </span>
                       <span className="mt-0.5 block text-[11px] text-zinc-500">
                         {formatBytes(entry.sizeBytes)} · {relativeTime(entry.modified)}

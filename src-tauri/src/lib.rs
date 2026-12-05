@@ -2,6 +2,7 @@ mod commands;
 mod db;
 mod error;
 mod gamebanana;
+mod install;
 mod models;
 mod settings;
 mod steam;
@@ -50,6 +51,9 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::scan_custom,
+            commands::install_mod,
+            commands::set_mod_enabled,
+            commands::uninstall_mod,
             commands::browse,
             commands::search,
             commands::mod_detail,

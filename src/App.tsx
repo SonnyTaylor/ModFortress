@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./lib/api";
 import type { AppStatus, BrowsePreset, Settings } from "./lib/types";
 import Browse from "./components/Browse";
+import InstallTray from "./components/InstallTray";
 import Installed from "./components/Installed";
 import Locker from "./components/Locker";
 import SettingsView from "./components/SettingsView";
@@ -148,6 +149,8 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      <InstallTray />
     </div>
   );
 }

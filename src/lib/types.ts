@@ -139,6 +139,16 @@ export interface AppStatus {
   tf2: Tf2State;
 }
 
+export interface ManifestSummary {
+  modId: number;
+  section: string;
+  modName: string;
+  thumbnail: string | null;
+  order: number | null;
+  profileUrl: string | null;
+  installedAt: number | null;
+}
+
 export interface InstalledEntry {
   name: string;
   path: string;
@@ -146,8 +156,37 @@ export interface InstalledEntry {
   sizeBytes: number | null;
   modified: number | null;
   managed: boolean;
+  enabled: boolean;
   /** Best-effort class attribution produced by the Rust scanner. */
   classes: string[];
+  /** Present when ModFortress installed the mod (manifest.json). */
+  manifest: ManifestSummary | null;
+}
+
+export type InstallPhase =
+  | "queued"
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "installing"
+  | "done"
+  | "error";
+
+export interface InstallProgress {
+  jobId: string;
+  phase: InstallPhase;
+  received: number;
+  total: number;
+  message: string | null;
+}
+
+export interface InstallReport {
+  folderName: string;
+  path: string;
+  kind: string;
+  bytes: number;
+  modId: number;
+  modName: string;
 }
 
 export interface Settings {

@@ -26,6 +26,13 @@ section first, then §2–§7 for the research.
 - **Search** — 500 ms debounce, per-section scoping, `_aSectionMatchCounts` surfaced, 15/page.
 - **Mod detail** — gallery, HTML-stripped description (safe plain text, no XSS surface), files with size /
   MD5 / AV verdict / `_aAnalysisWarnings`, requirements with importance labels, direct download links.
+- **Install pipeline** — `install_mod` resolves the file from the API (so the frontend can't spoof checksums),
+  streams the download with `install-progress` events, verifies MD5, sniffs the archive by magic bytes
+  (zip / 7z / bare VPK), extracts with path sanitisation and size caps, detects the payload root (unwraps
+  single-folder archives, `tf/` and `tf/custom/` trees), names the target `tf/custom/<10>_<slug>` (order prefixes
+  in tens), copies it, writes `manifest.json` (source, ids, md5, thumbnail, classes, order) and returns a report.
+  `set_mod_enabled` moves mods between `tf/custom` and `<appdata>/stash`; `uninstall_mod` deletes either.
+  RAR is intentionally refused with a clear message. 7z + zip verified against real GameBanana files.
 - **NSFW** — hidden or blurred per settings; `_bHasContentRatings` fallback in lists.
 - **Installed scanner** — `tf/custom` folders + `.vpk` files, sizes, "managed" detection via `manifest.json`,
   `workshop/` excluded. Each entry also gets best-effort **class attribution**: tokens in the entry name, plus
@@ -86,19 +93,22 @@ section first, then §2–§7 for the research.
 
 ### Verification done
 
-- `cargo test`: 23 unit tests (url building, VDF, HTML→text, model parsing, cache TTLs, Steam path validation).
+- `cargo test`: 30 unit tests (url building, VDF, HTML→text, model parsing, cache TTLs, Steam path validation,
+  archive path sanitisation, payload detection, order prefixes).
 - `cargo test -- --ignored`: one live test hitting browse, search, detail and category tree for real.
 - `pnpm check` + `pnpm build` clean; `pnpm tauri build --no-bundle` (release) exercised.
 - App launched and driven through the DevTools protocol: browse, category filter, class icons, search,
   detail panel, settings, installed view. Screenshots in `docs/screenshots/`.
+- Install pipeline exercised end-to-end against a **throwaway TF2-shaped directory** (path override), never the
+  real game folder: a 20.7 MB 7z HUD and a zip mod both installed with manifests and correct engine trees;
+  disable moved the mod to the stash, enable restored it, two-step delete removed it.
 
 ### Next actions
 
-1. **Install pipeline** — download → MD5 verify → archive sniff → zip-slip guard → payload-root detection →
-   `tf/custom/NN_slug/` + `manifest.json`; progress events to the UI. This also upgrades the Locker: installed
-   entries will carry real thumbnails/metadata from the manifest instead of the attribution heuristic alone.
-2. Enable/disable + drag order + conflict index ("A shadows B").
-3. Profiles, modded/vanilla launch, `modfortress://` deep links + single-instance.
+1. **Ordering + conflicts** — drag reorder across reserved `10_/20_` prefixes, an indexed file map per mod in
+   SQLite, and a "who wins / shadowed by" view.
+2. Profiles, modded/vanilla launch (stash + restore), `modfortress://` deep links + single-instance.
+3. RAR support, update checks against `_tsDateUpdated`.
 4. Then sources: mastercomfig, huds.tf, tf2huds.dev.
 
 ---

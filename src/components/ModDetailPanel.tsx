@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { api } from "../lib/api";
 import { cn, formatBytes, formatCount, formatDate, fileExtension } from "../lib/format";
+import { hasActiveInstall, startInstall, useInstalls } from "../lib/installs";
 import type { GameBananaImage, ModDetail, ModFile, Requirement } from "../lib/types";
 import { Badge, ErrorBanner, Spinner } from "./ui";
 import { CloseIcon, DownloadIcon, ExternalIcon, ShieldIcon } from "./icons";
@@ -21,7 +22,15 @@ function importanceLabel(requirement: Requirement): string {
   return "Required";
 }
 
-function FileRow({ file }: { file: ModFile }) {
+function FileRow({
+  file,
+  installing,
+  onInstall,
+}: {
+  file: ModFile;
+  installing: boolean;
+  onInstall: () => void;
+}) {
   const clean = file.avResult?.toLowerCase() === "clean";
   const warn = file.warnings.length > 0;
 
@@ -43,17 +52,28 @@ function FileRow({ file }: { file: ModFile }) {
             {file.downloadCount != null ? ` · ${formatCount(file.downloadCount)} downloads` : ""}
           </p>
         </div>
-        <button
-          type="button"
-          disabled={!file.downloadUrl}
-          onClick={() => {
-            if (file.downloadUrl) void openUrl(file.downloadUrl).catch(() => undefined);
-          }}
-          className="flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-ember-500/40 hover:bg-ember-500/10 hover:text-ember-300 disabled:opacity-40"
-        >
-          <DownloadIcon className="h-3.5 w-3.5" />
-          Download
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            title="Download only"
+            disabled={!file.downloadUrl}
+            onClick={() => {
+              if (file.downloadUrl) void openUrl(file.downloadUrl).catch(() => undefined);
+            }}
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-white/10 bg-white/5 text-zinc-300 transition hover:border-white/20 hover:text-zinc-100 disabled:opacity-40"
+          >
+            <DownloadIcon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={installing}
+            onClick={onInstall}
+            className="flex items-center gap-1.5 rounded-md bg-ember-500 px-2.5 py-1 text-[11px] font-semibold text-ink-950 transition hover:bg-ember-400 disabled:opacity-60"
+          >
+            {installing && <Spinner className="h-3 w-3 text-ink-950" />}
+            Install
+          </button>
+        </div>
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -94,6 +114,13 @@ export default function ModDetailPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeImage, setActiveImage] = useState(0);
+  const jobs = useInstalls();
+  const installing = hasActiveInstall(jobs, id);
+
+  const installFile = (file: ModFile) => {
+    if (!detail) return;
+    void startInstall(detail.summary.name, section, detail.summary.id, file.id);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -264,7 +291,12 @@ export default function ModDetailPanel({
                       </p>
                     )}
                     {files.map((file) => (
-                      <FileRow key={file.id} file={file} />
+                      <FileRow
+                        key={file.id}
+                        file={file}
+                        installing={installing}
+                        onInstall={() => installFile(file)}
+                      />
                     ))}
                   </div>
                 </div>
@@ -277,8 +309,8 @@ export default function ModDetailPanel({
                 )}
 
                 <p className="mt-4 rounded-lg border border-dashed border-white/10 px-3 py-2 text-[11px] leading-relaxed text-zinc-500">
-                  One-click install into <span className="font-mono text-zinc-400">tf/custom</span> is the next
-                  milestone. For now, download the archive and drop it in manually.
+                  Installs unpack into <span className="font-mono text-zinc-400">tf/custom/&lt;order&gt;_&lt;slug&gt;</span>{" "}
+                  with a manifest, so you can disable or remove it from the Installed tab later.
                 </p>
               </div>
             </div>
@@ -299,15 +331,15 @@ export default function ModDetailPanel({
           </button>
           <button
             type="button"
-            disabled={!files[0]?.downloadUrl}
+            disabled={!files[0] || installing}
             onClick={() => {
-              const url = files[0]?.downloadUrl;
-              if (url) void openUrl(url).catch(() => undefined);
+              const file = files[0];
+              if (file) installFile(file);
             }}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-ember-500 px-3 py-2 text-[12px] font-semibold text-ink-950 transition hover:bg-ember-400 disabled:opacity-40"
           >
-            <DownloadIcon className="h-3.5 w-3.5" />
-            Download latest
+            {installing ? <Spinner className="h-3.5 w-3.5 text-ink-950" /> : <DownloadIcon className="h-3.5 w-3.5" />}
+            {installing ? "Installing…" : "Install latest"}
           </button>
         </div>
       </aside>

@@ -245,6 +245,25 @@ impl GameBanana {
 
         Err(AppError::EmptyResponse)
     }
+    /// GET a raw resource (downloads). Shares the user agent, proxy and
+    /// rate budget with API calls, but does not attempt JSON parsing.
+    pub async fn get_response(&self, url: &str) -> Result<reqwest::Response, AppError> {
+        self.limiter.acquire().await;
+        let client = self.client.read().unwrap().clone();
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| AppError::Network(err.to_string()))?;
+
+        if !response.status().is_success() {
+            return Err(AppError::Network(format!(
+                "download failed with HTTP {}",
+                response.status()
+            )));
+        }
+        Ok(response)
+    }
 }
 
 fn backoff(attempt: u32) -> Duration {

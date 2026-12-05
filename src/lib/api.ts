@@ -4,6 +4,7 @@ import type {
   AppStatus,
   BrowsePage,
   CategoryNode,
+  InstallReport,
   InstalledEntry,
   ModDetail,
   SearchPage,
@@ -55,4 +56,9 @@ export const api = {
   categoryTree: (section: string) => call<CategoryNode[]>("category_tree", { section }),
   sections: () => call<SectionInfo[]>("sections"),
   clearCache: () => call<void>("clear_cache"),
+  installMod: (jobId: string, section: string, modId: number, fileId: number) =>
+    call<InstallReport>("install_mod", { jobId, section, modId, fileId }),
+  setModEnabled: (path: string, enabled: boolean) =>
+    call<string>("set_mod_enabled", { path, enabled }),
+  uninstallMod: (path: string) => call<void>("uninstall_mod", { path }),
 };

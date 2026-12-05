@@ -3,8 +3,8 @@
 A modern mod manager for **Team Fortress 2** — browse GameBanana, install into `tf/custom`, and keep your
 loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
-> **Status: v0.1, early.** Browsing, search, mod details, Steam/TF2 detection and a `tf/custom` scanner work
-> end-to-end against the live GameBanana API. The install/enable/conflict pipeline is next.
+> **Status: v0.2.** Browse/search, the Locker, and a working install pipeline — download, checksum, extraction,
+> manifest, enable/disable and uninstall. Load ordering, conflict detection and launch profiles are next.
 
 ![Browse](docs/screenshots/browse.jpg)
 
@@ -17,6 +17,12 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 - **Search** — debounced (500 ms), scoped per section, with GameBanana's per-section match counts.
 - **Mod details** — screenshot gallery, plain-text description, file list with size, MD5, AV verdict,
   archive-analysis warnings (`contains_exe`), requirements, and direct download links.
+- **Install pipeline** — one click from a mod's file list: download with live progress, MD5 verify, safe
+  extraction (zip / 7z / bare VPK, zip-slip guarded), payload-root detection, install into
+  `tf/custom/<order>_<slug>/` with a `manifest.json`, then **enable/disable** (moves it to a local stash) and
+  **uninstall**. RAR is refused with a clear message for now.
+- **Installed manager** — enabled/disabled groups, manifest thumbnails and names, class emblems, reveal in
+  Explorer, and a two-step delete.
 - **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
   stars and live counts. Opening a class lists the mods installed in `tf/custom` for it (attributed by name and
   by `models/player/<class>` paths inside folders and VPK trees), and **Browse more skins** jumps to Browse with
@@ -31,10 +37,14 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ![Locker class page](docs/screenshots/locker-class.jpg)
 
+![Installed mods](docs/screenshots/installed.jpg)
+
+![Installing](docs/screenshots/install.jpg)
+
 ## Not built yet
 
-Install/uninstall, enable/disable, drag ordering, conflict detection, profiles, modded/vanilla launch,
-`modfortress://` one-click installs, the offline catalogue mirror, VPK merge. See [Roadmap](#roadmap).
+Drag ordering, conflict detection, profiles, modded/vanilla launch, `modfortress://` one-click installs,
+RAR archives, update checks, the offline catalogue mirror, VPK merge. See [Roadmap](#roadmap).
 
 ## Stack
 
@@ -55,6 +65,7 @@ src/                 React UI (Browse, CategoryRail, ModCard, ModDetailPanel, In
 src/lib/             typed invoke wrapper + GameBanana response types
 src-tauri/src/
   commands.rs        the entire IPC surface
+  install.rs         download, checksum, archive extraction, payload detection, manifests
   gamebanana.rs      rate-limited client, URL builders, retries
   models.rs          underscore-JSON -> typed models
   db.rs              SQLite cache + catalogue schema
@@ -109,12 +120,12 @@ Verified live against game id **297** (Team Fortress 2):
 
 ## Roadmap
 
-**v0.2 — install pipeline.** Download with progress → MD5 verify → archive sniff (zip/7z/rar) → zip-slip guarding
-→ payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → uninstall/reinstall.
+**v0.2 — install pipeline (done).** Download with progress → MD5 verify → archive sniff (zip/7z/VPK) → zip-slip
+guarding → payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → enable/disable
+(stash) → uninstall.
 
-**v0.3 — managing state.** Enable/disable, drag order (reserved `00_`, `10_`, `20_` prefixes), conflict index and
-"shadowed by" view, profiles, modded/vanilla launch, `modfortress://Mod,<id>,<fileId>` deep links
-(plus single-instance).
+**v0.3 — managing state.** Drag order (reserved `00_`, `10_`, `20_` prefixes), conflict index and "shadowed by"
+view, profiles, modded/vanilla launch, `modfortress://Mod,<id>,<fileId>` deep links (plus single-instance).
 
 **v0.4 — sources beyond GameBanana.**
 
@@ -122,8 +133,8 @@ Verified live against game id **297** (Team Fortress 2):
 - **huds.tf** / **tf2huds.dev** — HUD catalogues with their own download APIs.
 - A per-source adapter trait keeps ordering, manifests and conflict detection shared across sources.
 
-**Later.** Offline catalogue mirror (schema is already in SQLite, with FTS5), VPK merge/build, update checks,
-profile sharing, Steam sign-in.
+**Later.** Offline catalogue mirror (schema is already in SQLite, with FTS5), VPK merge/build, RAR support,
+update checks, profile sharing, Steam sign-in.
 
 ## Decisions taken in this milestone
 

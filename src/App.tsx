@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import { api } from "./lib/api";
+import { dismissDeepLink, initDeepLinks, useDeepLinks } from "./lib/deeplinks";
+import { reportImportError, startLocalImport } from "./lib/installs";
 import type { AppStatus, BrowsePreset, Settings, VanillaStatus } from "./lib/types";
 import Browse from "./components/Browse";
+import ConfigView from "./components/ConfigView";
+import DeepLinkSheet from "./components/DeepLinkSheet";
+import DropOverlay from "./components/DropOverlay";
 import InstallTray from "./components/InstallTray";
 import Installed from "./components/Installed";
 import Locker from "./components/Locker";
@@ -11,6 +17,9 @@ import SettingsView from "./components/SettingsView";
 import Sidebar, { type Route } from "./components/Sidebar";
 import Topbar from "./components/Topbar";
 import { ErrorBanner, Spinner } from "./components/ui";
+
+/** Extensions the install pipeline can unpack. */
+const DROP_EXTENSIONS = /\.(zip|7z|vpk)$/i;
 
 export default function App() {
   const [route, setRoute] = useState<Route>("browse");
@@ -26,6 +35,8 @@ export default function App() {
   const [vanilla, setVanilla] = useState<VanillaStatus | null>(null);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const deepLinks = useDeepLinks();
 
   const boot = useCallback(async () => {
     setBootError(null);
@@ -69,6 +80,59 @@ export default function App() {
   useEffect(() => {
     void refreshVanilla();
   }, [refreshVanilla]);
+
+  // One-click links queued by the backend, including ones that arrived before
+  // this window existed.
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    void initDeepLinks().then((stop) => {
+      dispose = stop;
+    });
+    return () => dispose?.();
+  }, []);
+
+  // Archives dropped onto the window go through the same install pipeline.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDropping(true);
+          return;
+        }
+        if (payload.type === "leave") {
+          setDropping(false);
+          return;
+        }
+        setDropping(false);
+        for (const path of payload.paths) {
+          const name = path.split(/[\\/]/).pop() ?? path;
+          if (!DROP_EXTENSIONS.test(name)) {
+            reportImportError(
+              name,
+              name.toLowerCase().endsWith(".rar")
+                ? "RAR archives are not supported yet — extract it and drop the .zip/.7z/.vpk instead."
+                : "That file type can't be installed — drop a .zip, .7z or .vpk.",
+            );
+            continue;
+          }
+          void startLocalImport(name, path);
+        }
+      })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
 
   const launch = useCallback(
     async (asVanilla: boolean) => {
@@ -223,6 +287,7 @@ export default function App() {
                 onOpenSettings={() => setRoute("settings")}
               />
             )}
+            {route === "config" && <ConfigView tf2Ready={Boolean(status.tf2.tf2Path)} />}
             {route === "profiles" && <Profiles />}
             {route === "settings" && (
               <SettingsView status={status} settings={settings} onSaved={handleSettingsSaved} />
@@ -232,6 +297,14 @@ export default function App() {
       </div>
 
       <InstallTray />
+      <DropOverlay active={dropping} />
+      {deepLinks[0] && (
+        <DeepLinkSheet
+          key={deepLinks[0].raw}
+          link={deepLinks[0]}
+          onDismiss={() => dismissDeepLink(0)}
+        />
+      )}
     </div>
   );
 }

@@ -169,7 +169,14 @@ impl GameBanana {
 
     /// GET a GameBanana endpoint and parse the JSON body, retrying on
     /// 429/5xx and defending against the API's empty-body quirk.
+    /// GET a GameBanana endpoint and parse the JSON body.
     pub async fn get_json(&self, url: &str) -> Result<Value, AppError> {
+        self.get_json_labeled(url, "GameBanana").await
+    }
+
+    /// Same request pipeline for other JSON APIs (GitHub, for the mastercomfig
+    /// source). `label` only affects error text so failures name the right service.
+    pub async fn get_json_labeled(&self, url: &str, label: &str) -> Result<Value, AppError> {
         const MAX_ATTEMPTS: u32 = 4;
 
         for attempt in 1..=MAX_ATTEMPTS {
@@ -198,7 +205,7 @@ impl GameBanana {
             if status.as_u16() == 429 || status.is_server_error() {
                 if attempt == MAX_ATTEMPTS {
                     return Err(AppError::Network(format!(
-                        "GameBanana returned HTTP {status} after {MAX_ATTEMPTS} attempts"
+                        "{label} returned HTTP {status} after {MAX_ATTEMPTS} attempts"
                     )));
                 }
                 tokio::time::sleep(retry_after.unwrap_or_else(|| backoff(attempt))).await;
@@ -221,7 +228,7 @@ impl GameBanana {
 
             let value: Value = serde_json::from_slice(&bytes).map_err(|err| {
                 AppError::Other(format!(
-                    "unparsable GameBanana response (HTTP {status}): {err}"
+                    "{label} returned an unparsable response (HTTP {status}): {err}"
                 ))
             })?;
 

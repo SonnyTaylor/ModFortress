@@ -243,6 +243,56 @@ export interface Settings {
 
 export type Section = "Mod" | "Sound" | "Spray" | "Script";
 
+/** A parsed `modfortress://Mod,<modId>[,<fileId>]` one-click link. */
+export interface DeepLink {
+  raw: string;
+  section: Section;
+  modId: number;
+  /** Absent when the link only names a mod. */
+  fileId: number | null;
+}
+
+export interface MastercomfigRelease {
+  tag: string;
+  published: string | null;
+  url: string;
+  assets: { name: string; size: number; url: string }[];
+}
+
+export interface MastercomfigPreset {
+  id: string;
+  name: string;
+  blurb: string;
+}
+
+export interface MastercomfigAddon {
+  id: string;
+  name: string;
+  asset: string;
+  size: number;
+  exclusiveGroup: string | null;
+}
+
+export interface MastercomfigInstalled {
+  path: string;
+  folder: string;
+  version: string | null;
+  preset: string | null;
+  addons: string[];
+}
+
+export interface MastercomfigCatalog {
+  release: MastercomfigRelease;
+  presets: MastercomfigPreset[];
+  addons: MastercomfigAddon[];
+  installed: MastercomfigInstalled | null;
+}
+
+export interface SchemeStatus {
+  registered: boolean;
+  command: string | null;
+}
+
 /** A category filter handed from Locker (or elsewhere) to the Browse view. */
 export interface BrowsePreset {
   section: Section;

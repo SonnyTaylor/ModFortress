@@ -66,6 +66,13 @@ pub struct Manifest {
     pub installed_at: i64,
     pub order: u32,
     pub kind: String,
+    /// Set for sources that ship versions (mastercomfig), so updates can be detected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addons: Vec<String>,
 }
 
 pub struct InstallRequest {
@@ -73,6 +80,25 @@ pub struct InstallRequest {
     pub section: String,
     pub mod_id: i64,
     pub file_id: i64,
+}
+
+/// Everything written into `manifest.json` that differs between a GameBanana
+/// download and a locally dropped archive.
+pub struct InstallMeta {
+    pub source: String,
+    pub section: String,
+    pub mod_id: i64,
+    pub mod_name: String,
+    pub file_id: i64,
+    pub file_name: String,
+    pub md5: Option<String>,
+    pub profile_url: Option<String>,
+    pub category_id: Option<i64>,
+    pub category_name: Option<String>,
+    pub thumbnail: Option<String>,
+    pub version: Option<String>,
+    pub preset: Option<String>,
+    pub addons: Vec<String>,
 }
 
 pub async fn install(
@@ -139,36 +165,197 @@ async fn run_install(
     }
 
     emit(app, &request.job_id, "extracting", downloaded, downloaded, None);
-    let archive_kind = sniff(&archive_path)?;
-    let extract_dir = staging.join("payload");
-    fs::create_dir_all(&extract_dir)?;
-
-    let payload = match archive_kind {
-        ArchiveKind::Vpk => Payload {
-            root: staging.clone(),
-            kind: "vpk".to_string(),
-            single_file: Some(archive_path.clone()),
-        },
-        ArchiveKind::Zip => {
-            extract_zip(&archive_path, &extract_dir)?;
-            detect_payload(&extract_dir)
-        }
-        ArchiveKind::SevenZip => {
-            extract_7z(&archive_path, &extract_dir)?;
-            detect_payload(&extract_dir)
-        }
-        ArchiveKind::Rar => {
+    let payload = match extract_archive(&archive_path, &staging) {
+        Ok(payload) => payload,
+        Err(err) => {
             let _ = fs::remove_dir_all(&staging);
-            return Err(AppError::Other(
-                "RAR archives are not supported yet — download this one manually".into(),
-            ));
+            return Err(err);
         }
     };
 
     emit(app, &request.job_id, "installing", downloaded, downloaded, None);
 
+    let meta = InstallMeta {
+        source: "gamebanana".to_string(),
+        section: request.section.clone(),
+        mod_id: request.mod_id,
+        mod_name: detail.summary.name.clone(),
+        file_id: request.file_id,
+        file_name: file.file_name.clone(),
+        md5: file.md5.clone(),
+        profile_url: Some(detail.summary.profile_url.clone()),
+        category_id: detail.summary.category.as_ref().and_then(|category| category.id),
+        category_name: detail.summary.category.as_ref().map(|category| category.name.clone()),
+        thumbnail: detail
+            .summary
+            .thumbnail
+            .as_ref()
+            .and_then(|image| image.medium.clone().or_else(|| image.large.clone())),
+        version: None,
+        preset: None,
+        addons: Vec::new(),
+    };
+
+    let result = place_payload(app, &request.job_id, custom_dir, payload, meta, downloaded);
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+/// Install a local archive (dropped onto the window) through the same extraction
+/// and payload pipeline as a downloaded mod.
+///
+/// There is no API call and no expected checksum — the file is what the user handed
+/// us — but the resulting folder and manifest are identical in shape, so ordering,
+/// conflicts, profiles and uninstall all keep working.
+pub fn import_archive(
+    app: &AppHandle,
+    custom_dir: &Path,
+    job_id: &str,
+    archive: &Path,
+) -> Result<InstallReport, AppError> {
+    let result = run_import(app, custom_dir, job_id, archive);
+    if let Err(err) = &result {
+        emit(app, job_id, "error", 0, 0, Some(err.to_string()));
+    }
+    result
+}
+
+fn run_import(
+    app: &AppHandle,
+    custom_dir: &Path,
+    job_id: &str,
+    archive: &Path,
+) -> Result<InstallReport, AppError> {
+    if !custom_dir.is_dir() {
+        return Err(AppError::Other(format!(
+            "tf/custom does not exist yet: {}",
+            custom_dir.display()
+        )));
+    }
+
+    let metadata = fs::metadata(archive).map_err(|_| {
+        AppError::NotFound(format!("{} no longer exists", archive.display()))
+    })?;
+    if !metadata.is_file() {
+        return Err(AppError::InvalidInput(
+            "drop a .zip, .7z or .vpk file, not a folder".into(),
+        ));
+    }
+    if metadata.len() > MAX_DOWNLOAD_BYTES {
+        return Err(AppError::Other(format!(
+            "that archive is too large ({} bytes)",
+            metadata.len()
+        )));
+    }
+
+    let bytes = metadata.len();
+    let file_name = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "archive".to_string());
+    let mod_name = Path::new(&file_name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .filter(|stem| !stem.trim().is_empty())
+        .unwrap_or_else(|| "local mod".to_string());
+
+    emit(app, job_id, "verifying", bytes, bytes, Some("Reading the archive".into()));
+    let md5 = file_md5(archive)?;
+
+    let staging = std::env::temp_dir().join(format!(
+        "modfortress-import-{}",
+        sanitize_component(job_id)
+    ));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+
+    emit(app, job_id, "extracting", bytes, bytes, None);
+    let payload = match extract_archive(archive, &staging) {
+        Ok(payload) => payload,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+    };
+
+    emit(app, job_id, "installing", bytes, bytes, None);
+    let meta = InstallMeta {
+        source: "local".to_string(),
+        section: "Mod".to_string(),
+        mod_id: 0,
+        mod_name,
+        file_id: 0,
+        file_name,
+        md5: Some(md5),
+        profile_url: None,
+        category_id: None,
+        category_name: None,
+        thumbnail: None,
+        version: None,
+        preset: None,
+        addons: Vec::new(),
+    };
+
+    let result = place_payload(app, job_id, custom_dir, payload, meta, bytes);
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+/// Sniff and unpack an archive into `staging`, returning the payload to mount.
+fn extract_archive(archive_path: &Path, staging: &Path) -> Result<Payload, AppError> {
+    let kind = sniff(archive_path)?;
+    let extract_dir = staging.join("payload");
+    fs::create_dir_all(&extract_dir)?;
+
+    match kind {
+        ArchiveKind::Vpk => Ok(Payload {
+            root: staging.to_path_buf(),
+            kind: "vpk".to_string(),
+            single_file: Some(archive_path.to_path_buf()),
+        }),
+        ArchiveKind::Zip => {
+            extract_zip(archive_path, &extract_dir)?;
+            Ok(detect_payload(&extract_dir))
+        }
+        ArchiveKind::SevenZip => {
+            extract_7z(archive_path, &extract_dir)?;
+            Ok(detect_payload(&extract_dir))
+        }
+        ArchiveKind::Rar => Err(AppError::Other(
+            "RAR archives are not supported yet — download this one manually".into(),
+        )),
+    }
+}
+
+pub(crate) fn place_payload(
+    app: &AppHandle,
+    job_id: &str,
+    custom_dir: &Path,
+    payload: Payload,
+    meta: InstallMeta,
+    bytes: u64,
+) -> Result<InstallReport, AppError> {
+    let (folder_name, target) = install_payload(custom_dir, &payload, &meta)?;
+    emit(app, job_id, "done", bytes, bytes, None);
+    Ok(InstallReport {
+        folder_name,
+        path: steam::path_string(&target),
+        kind: payload.kind,
+        bytes,
+        mod_id: meta.mod_id,
+        mod_name: meta.mod_name,
+    })
+}
+
+/// Copy the payload into `tf/custom/<prefix>_<slug>/` and write its manifest.
+/// Split from [`place_payload`] so it can be tested without a Tauri handle.
+fn install_payload(
+    custom_dir: &Path,
+    payload: &Payload,
+    meta: &InstallMeta,
+) -> Result<(String, PathBuf), AppError> {
     let prefix = next_order_prefix(custom_dir);
-    let slug = slugify(&detail.summary.name);
+    let slug = slugify(&meta.mod_name);
     let mut folder_name = format!("{prefix:02}_{slug}");
     let mut target = custom_dir.join(&folder_name);
     let mut duplicate = 2;
@@ -186,48 +373,35 @@ async fn run_install(
         copy_dir_all(&payload.root, &target)?;
     }
 
-    let classes = steam::detect_classes(&target, &detail.summary.name, "folder");
     let manifest = Manifest {
         schema: 1,
-        source: "gamebanana".to_string(),
-        section: request.section.clone(),
-        mod_id: request.mod_id,
-        mod_name: detail.summary.name.clone(),
-        file_id: request.file_id,
-        file_name: file.file_name.clone(),
-        md5: file.md5.clone(),
-        profile_url: Some(detail.summary.profile_url.clone()),
-        category_id: detail.summary.category.as_ref().and_then(|category| category.id),
-        category_name: detail.summary.category.as_ref().map(|category| category.name.clone()),
-        thumbnail: detail
-            .summary
-            .thumbnail
-            .as_ref()
-            .and_then(|image| image.medium.clone().or_else(|| image.large.clone())),
-        classes,
+        source: meta.source.clone(),
+        section: meta.section.clone(),
+        mod_id: meta.mod_id,
+        mod_name: meta.mod_name.clone(),
+        file_id: meta.file_id,
+        file_name: meta.file_name.clone(),
+        md5: meta.md5.clone(),
+        profile_url: meta.profile_url.clone(),
+        category_id: meta.category_id,
+        category_name: meta.category_name.clone(),
+        thumbnail: meta.thumbnail.clone(),
+        classes: steam::detect_classes(&target, &meta.mod_name, "folder"),
         installed_at: util::now_unix(),
         order: prefix,
         kind: payload.kind.clone(),
+        version: meta.version.clone(),
+        preset: meta.preset.clone(),
+        addons: meta.addons.clone(),
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|err| AppError::Other(format!("could not write manifest: {err}")))?;
     fs::write(target.join("manifest.json"), manifest_json)?;
 
-    let _ = fs::remove_dir_all(&staging);
-
-    emit(app, &request.job_id, "done", downloaded, downloaded, None);
-
-    Ok(InstallReport {
-        folder_name,
-        path: steam::path_string(&target),
-        kind: payload.kind,
-        bytes: downloaded,
-        mod_id: request.mod_id,
-        mod_name: detail.summary.name,
-    })
+    Ok((folder_name, target))
 }
 
-fn emit(app: &AppHandle, job_id: &str, phase: &str, received: u64, total: u64, message: Option<String>) {
+pub(crate) fn emit(app: &AppHandle, job_id: &str, phase: &str, received: u64, total: u64, message: Option<String>) {
     let _ = app.emit(
         "install-progress",
         InstallProgress {
@@ -311,7 +485,7 @@ fn sniff(path: &Path) -> Result<ArchiveKind, AppError> {
     ))
 }
 
-fn extract_zip(archive: &Path, destination: &Path) -> Result<(), AppError> {
+pub(crate) fn extract_zip(archive: &Path, destination: &Path) -> Result<(), AppError> {
     let file = fs::File::open(archive)?;
     let mut zip =
         zip::ZipArchive::new(file).map_err(|err| AppError::Other(format!("invalid zip: {err}")))?;
@@ -411,11 +585,11 @@ fn sanitize_relative_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
-struct Payload {
-    root: PathBuf,
-    kind: String,
+pub(crate) struct Payload {
+    pub(crate) root: PathBuf,
+    pub(crate) kind: String,
     /// Set when the payload is the downloaded file itself (a bare VPK).
-    single_file: Option<PathBuf>,
+    pub(crate) single_file: Option<PathBuf>,
 }
 
 fn detect_payload(staging: &Path) -> Payload {
@@ -497,7 +671,7 @@ fn meaningful_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), AppError> {    fs::create_dir_all(destination)?;
+pub(crate) fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), AppError> {    fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -693,6 +867,102 @@ mod tests {
         fs::create_dir_all(root.join("10_first")).unwrap();
         fs::create_dir_all(root.join("30_third")).unwrap();
         assert_eq!(next_order_prefix(&root), 40);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn installs_a_local_payload_with_a_manifest() {
+        let root = std::env::temp_dir().join(format!("mf-local-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let custom = root.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        let payload_dir = root.join("payload");
+        fs::create_dir_all(payload_dir.join("materials").join("models")).unwrap();
+        fs::write(payload_dir.join("materials").join("models").join("skin.vmt"), b"x").unwrap();
+
+        let meta = InstallMeta {
+            source: "local".to_string(),
+            section: "Mod".to_string(),
+            mod_id: 0,
+            mod_name: "Local Test Mod".to_string(),
+            file_id: 0,
+            file_name: "local test.zip".to_string(),
+            md5: None,
+            profile_url: None,
+            category_id: None,
+            category_name: None,
+            thumbnail: None,
+            version: None,
+            preset: None,
+            addons: Vec::new(),
+        };
+        let payload = Payload {
+            root: payload_dir,
+            kind: "loose-tree".to_string(),
+            single_file: None,
+        };
+
+        let (folder, target) = install_payload(&custom, &payload, &meta).unwrap();
+        assert_eq!(folder, "10_local-test-mod");
+        assert!(target.join("materials").join("models").join("skin.vmt").is_file());
+        let manifest = fs::read_to_string(target.join("manifest.json")).unwrap();
+        assert!(manifest.contains("\"source\": \"local\""));
+
+        // A second archive with the same name must not clobber the first.
+        let (second, _) = install_payload(&custom, &payload, &meta).unwrap();
+        assert_eq!(second, "20_local-test-mod");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn imports_a_real_zip_archive() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("mf-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let custom = root.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+
+        // A wrapper folder around engine content is the common GameBanana shape.
+        let archive = root.join("Fancy HUD.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("FancyHUD/resource/ui/hudplayerhealth.res", options).unwrap();
+        writer.write_all(b"Resource/").unwrap();
+        writer.start_file("FancyHUD/../evil.txt", options).unwrap();
+        writer.write_all(b"traversal").unwrap();
+        writer.finish().unwrap();
+
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let payload = extract_archive(&archive, &staging).unwrap();
+        assert_eq!(payload.kind, "loose-tree");
+        // The wrapper folder is unwrapped down to the engine tree.
+        assert!(payload.root.ends_with("FancyHUD"));
+
+        let meta = InstallMeta {
+            source: "local".to_string(),
+            section: "Mod".to_string(),
+            mod_id: 0,
+            mod_name: "Fancy HUD".to_string(),
+            file_id: 0,
+            file_name: "Fancy HUD.zip".to_string(),
+            md5: None,
+            profile_url: None,
+            category_id: None,
+            category_name: None,
+            thumbnail: None,
+            version: None,
+            preset: None,
+            addons: Vec::new(),
+        };
+        let (folder, target) = install_payload(&custom, &payload, &meta).unwrap();
+        assert_eq!(folder, "10_fancy-hud");
+        assert!(target.join("resource").join("ui").join("hudplayerhealth.res").is_file());
+        // A zip-slip entry must never land outside the mod folder.
+        assert!(!root.join("evil.txt").exists());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

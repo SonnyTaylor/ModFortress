@@ -1,7 +1,56 @@
 # ModFortress — Handoff
 
-**Date:** session 1
-**Working dir:** `C:/Users/Sonny Taylor/Projects/ModFortress` — **empty** except `.pi/`. No git repo, no scaffolding, no code written yet.
+**Date:** session 3
+**Working dir:** `C:/Users/Sonny Taylor/Projects/ModFortress`
+
+---
+
+## Session 3 update — 2026-12-05 (v0.4 + mastercomfig)
+
+**Current release: v0.4.** Two roadmap items landed on top of v0.3:
+
+- **v0.4 — one-click & deep links.** `modfortress://Mod,<modId>[,<fileId>]` is registered under
+  `HKCU\Software\Classes\modfortress` (`src-tauri/src/scheme.rs`, `winreg` — no admin needed). `deeplink.rs`
+  parses and validates the URI (section must be Mod/Sound/Spray/Script, ids positive) and queues it; a
+  confirmation sheet (`src/components/DeepLinkSheet.tsx`) resolves the mod, shows the file list, MD5, AV state
+  and `_aAnalysisWarnings`, and only then calls the existing install pipeline. `single.rs` forwards a second
+  launch's link to the running instance over a loopback socket and exits, so no second window appears. Dropping
+  a `.zip`/`.7z`/`.vpk` on the window imports it through `install::import_archive` (same staging, payload-root
+  detection and manifest as a download).
+- **v0.5 (part) — mastercomfig source.** `src-tauri/src/mastercomfig.rs` reads the latest
+  `mastercomfig/mastercomfig` GitHub release (cached 15 min), exposes the five presets and eleven addons, and
+  installs the **loose cfg tree** from `mastercomfig.zip` into `tf/custom/<NN>_mastercomfig-<preset>/`. Preset
+  and addons are written to mastercomfig's own extension points (`cfg/overrides/pre_init.cfg` →
+  `preset=high`; `cfg/overrides/autoexec.cfg` → `exec addons/<id>.cfg`). The release tag is stored in the
+  manifest (`version`/`preset`/`addons` fields), so the page offers an update when a newer tag appears. UI:
+  **mastercomfig** in the sidebar (`ConfigView.tsx`).
+
+**Why hand-rolled plugin substitutes:** the environment had no outbound network for most of the session, so
+`tauri-plugin-deep-link` and `tauri-plugin-single-instance` could not be fetched. Both behaviours are
+implemented with existing dependencies instead. Functionally equivalent; swap to the plugins later if you
+prefer upstream maintenance.
+
+**Verification (v0.4):** `cargo test` **49 passed, 3 ignored** (new: URI parsing incl. rejection cases,
+single-instance socket round trip, zip import with wrapper unwrap + zip-slip rejection, local install manifest,
+mastercomfig release parsing, override writing, installed detection). Live `cargo test -- --ignored
+mastercomfig` fetched the real release (tag + assets + addons). `tsc` + `vite build` clean.
+**Not verified:** the GUI was never exercised this session — see the environment notes below.
+
+**Environment traps found this session (repeat them and you'll save an hour):**
+
+1. **WebView2 fails when the app is spawned from the agent shell.** `tauri dev` (and the pre-change v0.3
+   baseline) panic with `failed to create webview: WebView2 error: WindowsError(0x8000FFFF) "Catastrophic
+   failure"`. Launching the same binary via Explorer works. It is intermittent, and it is **not** a code bug —
+   the unmodified v0.3 build fails identically. Do not "fix" this in the app.
+2. **`%TEMP%` is the 8.3 short path** (`C:\Users\SONNYT~1\...`) and child processes get `Access is denied`
+   creating directories there. `cargo test` therefore fails ~18 unrelated tests unless you run it with
+   `$env:TEMP = "$PWD\target\test-tmp"`. The app itself uses `std::env::temp_dir()` for install staging.
+3. Cargo could not reach crates.io at all (schannel `SEC_E_NO_CREDENTIALS`); `Invoke-RestMethod` to GitHub
+   worked. No new crates were added — keep dependencies unchanged unless the network is healthy.
+
+**Next actions:** verify the two new flows in a normal (non-agent-spawned) launch; then `huds.tf` /
+`tf2huds.dev` behind a real `Source` adapter, auto-restore for vanilla, and in-engine confirmation of the
+load-order convention.
 
 ---
 

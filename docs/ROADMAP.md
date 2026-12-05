@@ -1,6 +1,6 @@
 # ModFortress roadmap
 
-_Last updated: 2026-12-05 — current release **v0.3 (management core)**._
+_Last updated: 2026-12-05 — current release **v0.4 (one-click + first extra source)**._
 
 This is the detailed plan behind the summary in the [README](../README.md). Each milestone has a
 "done when" line so progress is measurable rather than vibes-based.
@@ -12,8 +12,9 @@ This is the detailed plan behind the summary in the [README](../README.md). Each
 | **v0.1** | Catalogue | Steam/TF2 detection, GameBanana browse/search/detail, class Locker with portraits, `tf/custom` scanner with class attribution, SQLite cache, TF2 theming |
 | **v0.2** | Install pipeline | Download with progress + MD5 verify, zip/7z/VPK extraction with path sanitising, payload-root detection, `manifest.json`, enable/disable via stash, uninstall, install tray |
 | **v0.3** | Management core | Drag load ordering, file-conflict index (VPK tree parser + folder walks), profiles (save/apply exact set + order), Play/Vanilla launch with restore banner |
-
-## v0.4 — one-click & deep links
+| **v0.4** | One-click & deep links | `modfortress://Mod,<modId>,<fileId>` handler registered under `HKCU` (no admin needed), single-instance handoff so a second launch forwards its link instead of opening a window, confirmation sheet (name, thumbnail, file, AV/archive warnings) before any download, and drag-drop `.zip`/`.7z`/`.vpk` import through the same extraction pipeline |
+| **v0.5 (part)** | mastercomfig source | GitHub release catalogue (5 presets, 11 addons), installs the loose `cfg` tree into `tf/custom` with `cfg/overrides` selecting the preset and exec'ing enabled addons, version stamped in the manifest so updates are detectable |
+## v0.4 — one-click & deep links (shipped)
 
 _Goal: install from the GameBanana website without leaving the browser flow._
 
@@ -28,7 +29,13 @@ _Goal: install from the GameBanana website without leaving the browser flow._
 **Done when:** clicking a one-click link on a machine with ModFortress registered opens the app and installs
 the file after confirmation; dropping a local archive installs it.
 
-## v0.5 — more sources
+> **Implementation note:** the official `tauri-plugin-deep-link` / `tauri-plugin-single-instance` crates could
+> not be fetched (no network in the build environment), so both are hand-rolled: the scheme is registered
+> directly under `HKCU\Software\Classes\modfortress` via `winreg`, and single-instance is a loopback socket
+> whose port is recorded in the app data dir. Behaviour matches the plugins; swap them in when dependencies
+> can be fetched, or keep this (it has no extra dependencies).
+
+## v0.5 — more sources (mastercomfig shipped; HUDs outstanding)
 
 _Goal: HUDs and config packs stop being a separate manual chore._
 
@@ -41,6 +48,15 @@ _Goal: HUDs and config packs stop being a separate manual chore._
 
 **Done when:** a mastercomfig preset and a HUD from huds.tf both install, appear in Installed/Locker, and
 can be updated.
+
+> **mastercomfig done.** Shipped as a dedicated **mastercomfig** page: latest GitHub release (cached 15 min),
+> the five presets (`destitute`/`low`/`medium`/`high`/`ultra`) and eleven addons. The loose `cfg` tree from
+> `mastercomfig.zip` is installed rather than the prebuilt VPK, so ModFortress's
+> `cfg/overrides/pre_init.cfg` (`preset=…`) and `cfg/overrides/autoexec.cfg` (`exec addons/…`) sit in the same
+> search path as the shipped cfgs instead of depending on VPK-vs-folder precedence. The release tag is stored
+> in the manifest, so the page shows "update available" when a newer tag publishes. **Still outstanding:**
+> `huds.tf` / `tf2huds.dev`, the generic `Source` trait (mastercomfig is a module, not yet an adapter), and
+> in-engine verification that `exec` picks up cfgs from `tf/custom`.
 
 ## v0.6 — offline catalogue & updates
 

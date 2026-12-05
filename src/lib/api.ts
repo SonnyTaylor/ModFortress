@@ -6,11 +6,14 @@ import type {
   BrowsePage,
   CategoryNode,
   ConflictReport,
+  DeepLink,
   InstallReport,
   InstalledEntry,
   LaunchResult,
+  MastercomfigCatalog,
   ModDetail,
   Profile,
+  SchemeStatus,
   SearchPage,
   SectionInfo,
   Settings,
@@ -63,6 +66,16 @@ export const api = {
   clearCache: () => call<void>("clear_cache"),
   installMod: (jobId: string, section: string, modId: number, fileId: number) =>
     call<InstallReport>("install_mod", { jobId, section, modId, fileId }),
+  importLocalArchive: (jobId: string, path: string) =>
+    call<InstallReport>("import_local_archive", { jobId, path }),
+  mastercomfigCatalog: (refresh = false) =>
+    call<MastercomfigCatalog>("mastercomfig_catalog", { refresh }),
+  installMastercomfig: (jobId: string, preset: string, addons: string[]) =>
+    call<InstallReport>("install_mastercomfig", { jobId, preset, addons }),
+  takePendingDeepLinks: () => call<DeepLink[]>("take_pending_deep_links"),
+  schemeStatus: () => call<SchemeStatus>("scheme_status"),
+  setSchemeRegistered: (enabled: boolean) =>
+    call<SchemeStatus>("set_scheme_registered", { enabled }),
   setModEnabled: (path: string, enabled: boolean) =>
     call<string>("set_mod_enabled", { path, enabled }),
   uninstallMod: (path: string) => call<void>("uninstall_mod", { path }),

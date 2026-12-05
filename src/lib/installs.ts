@@ -91,8 +91,125 @@ export async function startInstall(
   }
 }
 
+function newJobId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function dismissJob(id: string) {
   jobs = jobs.filter((job) => job.id !== id);
+  notify();
+}
+
+/**
+ * Import an archive the user dropped onto the window. Same tray and phases as a
+ * download, minus the network.
+ */
+export async function startLocalImport(name: string, path: string): Promise<void> {
+  await ensureProgressListener();
+
+  const id = newJobId("local");
+  jobs = [
+    {
+      id,
+      modId: 0,
+      name,
+      phase: "queued",
+      received: 0,
+      total: 0,
+      message: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    },
+    ...jobs,
+  ];
+  notify();
+
+  try {
+    const report = await api.importLocalArchive(id, path);
+    patch(id, {
+      phase: "done",
+      finishedAt: Date.now(),
+      folderName: report.folderName,
+      path: report.path,
+      received: report.bytes,
+      total: report.bytes,
+    });
+    window.setTimeout(() => dismissJob(id), 8000);
+  } catch (err) {
+    patch(id, {
+      phase: "error",
+      finishedAt: Date.now(),
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
+ * Install or update mastercomfig. Same tray as a mod install; the backend
+ * downloads the release archive and lays out the cfg tree.
+ */
+export async function startMastercomfigInstall(
+  name: string,
+  preset: string,
+  addons: string[],
+): Promise<void> {
+  await ensureProgressListener();
+
+  const id = newJobId("comfig");
+  jobs = [
+    {
+      id,
+      modId: 0,
+      name,
+      phase: "queued",
+      received: 0,
+      total: 0,
+      message: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    },
+    ...jobs,
+  ];
+  notify();
+
+  try {
+    const report = await api.installMastercomfig(id, preset, addons);
+    patch(id, {
+      phase: "done",
+      finishedAt: Date.now(),
+      folderName: report.folderName,
+      path: report.path,
+      received: report.bytes,
+      total: report.bytes,
+    });
+    window.setTimeout(() => dismissJob(id), 8000);
+  } catch (err) {
+    patch(id, {
+      phase: "error",
+      finishedAt: Date.now(),
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** Surface a rejected drop in the tray instead of inventing a second toast system. */
+export function reportImportError(name: string, message: string) {
+  const id = newJobId("reject");
+  jobs = [
+    {
+      id,
+      modId: 0,
+      name,
+      phase: "error",
+      received: 0,
+      total: 0,
+      message: null,
+      startedAt: Date.now(),
+      finishedAt: Date.now(),
+      error: message,
+    },
+    ...jobs,
+  ];
   notify();
 }
 

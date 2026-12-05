@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 
+use crate::deeplink;
 use crate::error::AppError;
 use crate::gamebanana;
 use crate::install::{self, InstallReport};
+use crate::mastercomfig;
 use crate::models::{self, BrowsePage, CategoryNode, ModDetail, SearchPage, SectionInfo};
 use crate::profiles;
+use crate::scheme;
 use crate::settings::Settings;
 use crate::steam::{self, InstalledEntry, Tf2State};
 use crate::util;
@@ -391,6 +394,83 @@ pub async fn install_mod(
         },
     )
     .await
+}
+
+#[tauri::command]
+pub fn import_local_archive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+    path: String,
+) -> Result<InstallReport, AppError> {
+    let custom = current_custom(&state)?;
+    install::import_archive(&app, &custom, &job_id, Path::new(&path))
+}
+
+/// Take every queued one-click link. Draining is deliberate — the sheet shows
+/// each link exactly once.
+#[tauri::command]
+pub async fn mastercomfig_catalog(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<mastercomfig::Catalog, AppError> {
+    let settings = state.settings.read().unwrap().clone();
+    let tf2 = Tf2State::detect(settings.tf2_path.as_deref());
+    let release =
+        mastercomfig::release(&state.gb, &state.db, refresh.unwrap_or(false)).await?;
+    Ok(mastercomfig::catalog(
+        release,
+        tf2.custom_path.as_deref().map(Path::new),
+    ))
+}
+
+#[tauri::command]
+pub async fn install_mastercomfig(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+    preset: String,
+    addons: Vec<String>,
+) -> Result<InstallReport, AppError> {
+    let custom = current_custom(&state)?;
+    mastercomfig::install(
+        &app,
+        &state.gb,
+        &state.db,
+        &custom,
+        mastercomfig::InstallRequest {
+            job_id,
+            preset,
+            addons,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn take_pending_deep_links(app: AppHandle) -> Vec<deeplink::DeepLink> {
+    deeplink::take(&app)
+}
+
+#[tauri::command]
+pub fn scheme_status() -> scheme::SchemeStatus {
+    scheme::status()
+}
+
+/// Turn the `modfortress://` handler on or off. Registering points the scheme at
+/// this executable, so it must be re-run after the app moves on disk.
+#[tauri::command]
+pub fn set_scheme_registered(enabled: bool) -> Result<scheme::SchemeStatus, AppError> {
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|err| AppError::Other(format!("could not locate the executable: {err}")))?;
+        scheme::register(&exe)
+            .map_err(|err| AppError::Other(format!("could not register the scheme: {err}")))?;
+    } else {
+        scheme::unregister()
+            .map_err(|err| AppError::Other(format!("could not remove the scheme: {err}")))?;
+    }
+    Ok(scheme::status())
 }
 
 #[tauri::command]

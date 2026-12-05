@@ -59,6 +59,9 @@ pub struct InstalledEntry {
     pub classes: Vec<String>,
     /// Parsed `manifest.json` when the mod was installed by ModFortress.
     pub manifest: Option<ManifestSummary>,
+    /// Number of files this mod shares with other enabled mods.
+    #[serde(default)]
+    pub conflict_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +155,16 @@ impl Tf2State {
 
 pub fn path_string(path: impl AsRef<Path>) -> String {
     path.as_ref().to_string_lossy().replace('\\', "/")
+}
+
+/// Strip the Windows extended-length prefix (`\\?\`) that `canonicalize` adds.
+pub fn tidy_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let trimmed = text
+        .strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix("//?/"))
+        .unwrap_or(&text);
+    PathBuf::from(trimmed)
 }
 
 fn normalize_game_root(raw: &str) -> Option<PathBuf> {
@@ -326,6 +339,7 @@ fn scan_entries(root: &Path, enabled: bool) -> Result<Vec<InstalledEntry>, std::
                 kind: "folder".to_string(),
                 size_bytes: Some(dir_size(&path, 0)),
                 modified,
+                conflict_count: 0,
             });
         } else if metadata.is_file()
             && path
@@ -343,6 +357,7 @@ fn scan_entries(root: &Path, enabled: bool) -> Result<Vec<InstalledEntry>, std::
                 kind: "vpk".to_string(),
                 size_bytes: Some(metadata.len()),
                 modified,
+                conflict_count: 0,
             });
         }
     }
@@ -369,6 +384,61 @@ fn read_manifest(dir: &Path) -> Option<ManifestSummary> {
             .map(str::to_string),
         installed_at: value.get("installedAt").and_then(|item| item.as_i64()),
     })
+}
+
+/// Every file path this mod contributes (lowercased, forward slashes).
+pub fn list_mod_files(entry: &InstalledEntry) -> Vec<String> {
+    let path = Path::new(&entry.path);
+    if entry.kind == "vpk" {
+        return crate::vpk::list_entries(path).unwrap_or_default();
+    }
+
+    let mut files = Vec::new();
+    let mut budget = 20_000usize;
+    walk_files(path, path, &mut files, &mut budget, 0);
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// Cheap change detector for the file index.
+pub fn mod_signature(entry: &InstalledEntry) -> String {
+    format!(
+        "{}:{}:{}",
+        entry.kind,
+        entry.size_bytes.unwrap_or(0),
+        entry.modified.unwrap_or(0)
+    )
+}
+
+fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, budget: &mut usize, depth: u32) {
+    if depth > 16 || *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let path = entry.path();
+        if path.is_dir() {
+            walk_files(root, &path, out, budget, depth + 1);
+            continue;
+        }
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("manifest.json")
+        {
+            continue;
+        }
+        if let Ok(relative) = path.strip_prefix(root) {
+            out.push(relative.to_string_lossy().replace('\\', "/").to_ascii_lowercase());
+        }
+    }
 }
 
 fn dir_size(path: &Path, depth: u32) -> u64 {

@@ -161,6 +161,8 @@ export interface InstalledEntry {
   classes: string[];
   /** Present when ModFortress installed the mod (manifest.json). */
   manifest: ManifestSummary | null;
+  /** Files this mod shares with other enabled mods. */
+  conflictCount: number;
 }
 
 export type InstallPhase =
@@ -187,6 +189,17 @@ export interface InstallReport {
   bytes: number;
   modId: number;
   modName: string;
+}
+
+export interface ConflictGroup {
+  file: string;
+  mods: string[];
+  winner: string | null;
+}
+
+export interface ConflictReport {
+  groups: ConflictGroup[];
+  totalFiles: number;
 }
 
 export interface Settings {

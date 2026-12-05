@@ -4,6 +4,7 @@ import type {
   AppStatus,
   BrowsePage,
   CategoryNode,
+  ConflictReport,
   InstallReport,
   InstalledEntry,
   ModDetail,
@@ -61,4 +62,6 @@ export const api = {
   setModEnabled: (path: string, enabled: boolean) =>
     call<string>("set_mod_enabled", { path, enabled }),
   uninstallMod: (path: string) => call<void>("uninstall_mod", { path }),
+  modConflicts: () => call<ConflictReport>("mod_conflicts"),
+  setModOrder: (paths: string[]) => call<string[]>("set_mod_order", { paths }),
 };

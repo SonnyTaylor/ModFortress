@@ -33,6 +33,17 @@ section first, then §2–§7 for the research.
   in tens), copies it, writes `manifest.json` (source, ids, md5, thumbnail, classes, order) and returns a report.
   `set_mod_enabled` moves mods between `tf/custom` and `<appdata>/stash`; `uninstall_mod` deletes either.
   RAR is intentionally refused with a clear message. 7z + zip verified against real GameBanana files.
+- **Load ordering** — drag rows in Installed; `set_mod_order` renames folders in tens (`10_`, `20_`, …) with a
+  two-phase temp rename so swaps can't collide. The manifest/title survive because only the prefix changes.
+- **Conflict index** — `vpk.rs` parses VPK directory trees (v1/v2) so `.vpk` mods have real file lists; folder
+  mods are walked (bounded). `steam::list_mod_files` + a signature feed `mod_files` / `mod_index_meta` in SQLite
+  (re-indexed when a mod's size/mtime changes, pruned when removed). `scan_custom` attaches a per-mod
+  `conflictCount`; `mod_conflicts` returns overlapping files with the winning mod (lowest order prefix). The
+  Installed view shows overlap badges and an expandable conflicts panel. Convention documented in the UI:
+  `tf/custom` mounts alphabetically, earlier folders win — still worth verifying in-engine.
+- **Verified** against a throwaway TF2-shaped directory with two mods sharing `materials/.../skin.vmt`:
+  conflicts detected (winner = 10_alpha), drag reorder swapped the folders to `10_alpha`/`20_beta` and the
+  winner flipped accordingly.
 - **NSFW** — hidden or blurred per settings; `_bHasContentRatings` fallback in lists.
 - **Installed scanner** — `tf/custom` folders + `.vpk` files, sizes, "managed" detection via `manifest.json`,
   `workshop/` excluded. Each entry also gets best-effort **class attribution**: tokens in the entry name, plus
@@ -105,11 +116,10 @@ section first, then §2–§7 for the research.
 
 ### Next actions
 
-1. **Ordering + conflicts** — drag reorder across reserved `10_/20_` prefixes, an indexed file map per mod in
-   SQLite, and a "who wins / shadowed by" view.
-2. Profiles, modded/vanilla launch (stash + restore), `modfortress://` deep links + single-instance.
-3. RAR support, update checks against `_tsDateUpdated`.
-4. Then sources: mastercomfig, huds.tf, tf2huds.dev.
+1. **Profiles + launch** — named enabled/order sets, modded/vanilla launch (stash + restore on exit), Steam
+   launch options, `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
+2. RAR support (7z/zip/VPK are in), update checks against `_tsDateUpdated`.
+3. Then sources: mastercomfig, huds.tf, tf2huds.dev.
 
 ---
 

@@ -8,6 +8,7 @@ mod settings;
 mod steam;
 mod util;
 mod vdf;
+mod vpk;
 
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -54,6 +55,8 @@ pub fn run() {
             commands::install_mod,
             commands::set_mod_enabled,
             commands::uninstall_mod,
+            commands::mod_conflicts,
+            commands::set_mod_order,
             commands::browse,
             commands::search,
             commands::mod_detail,

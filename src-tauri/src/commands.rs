@@ -86,7 +86,144 @@ pub async fn scan_custom(state: State<'_, AppState>) -> Result<Vec<InstalledEntr
             .cmp(&a.enabled)
             .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
     });
+
+    // Keep the per-mod file index fresh and attach conflict counts.
+    let enabled_paths: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| entry.path.clone())
+        .collect();
+    for entry in entries.iter().filter(|entry| entry.enabled) {
+        let signature = steam::mod_signature(entry);
+        if state.db.index_signature(&entry.path).as_deref() != Some(signature.as_str()) {
+            let files = steam::list_mod_files(entry);
+            state.db.replace_mod_files(&entry.path, &signature, &files)?;
+        }
+    }
+    state.db.prune_mod_index(&enabled_paths)?;
+
+    let mut conflict_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for group in state.db.conflict_groups() {
+        for path in &group.mods {
+            *conflict_counts.entry(path.clone()).or_default() += 1;
+        }
+    }
+    for entry in &mut entries {
+        entry.conflict_count = conflict_counts.get(&entry.path).copied().unwrap_or(0);
+    }
+
     Ok(entries)
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictGroupView {
+    pub file: String,
+    pub mods: Vec<String>,
+    pub winner: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictReport {
+    pub groups: Vec<ConflictGroupView>,
+    pub total_files: usize,
+}
+
+#[tauri::command]
+pub async fn mod_conflicts(state: State<'_, AppState>) -> Result<ConflictReport, AppError> {
+    let groups = state
+        .db
+        .conflict_groups()
+        .into_iter()
+        .map(|group| {
+            let winner = group.mods.iter().min_by_key(|path| order_key(path)).cloned();
+            ConflictGroupView {
+                file: group.file,
+                mods: group.mods,
+                winner,
+            }
+        })
+        .collect::<Vec<_>>();
+    let total_files = groups.len();
+    Ok(ConflictReport {
+        groups,
+        total_files,
+    })
+}
+
+#[tauri::command]
+pub async fn set_mod_order(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<String>, AppError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let custom = current_custom(&state)?;
+    let custom_canonical = std::fs::canonicalize(&custom)?;
+
+    let mut items: Vec<(PathBuf, String)> = Vec::new();
+    for raw in &paths {
+        let canonical = std::fs::canonicalize(PathBuf::from(raw))
+            .map_err(|_| AppError::NotFound(format!("{raw} no longer exists")))?;
+        if !canonical.starts_with(&custom_canonical) || canonical == custom_canonical {
+            return Err(AppError::InvalidInput(
+                "refusing to reorder a path outside tf/custom".to_string(),
+            ));
+        }
+        let name = canonical
+            .file_name()
+            .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
+            .to_string_lossy()
+            .to_string();
+        items.push((canonical, strip_order_prefix(&name)));
+    }
+
+    // Two-phase rename so swaps can never collide.
+    let mut temps: Vec<PathBuf> = Vec::new();
+    for (index, (path, _)) in items.iter().enumerate() {
+        let temp = custom_canonical.join(format!(".mf-reorder-{index}"));
+        if temp.exists() {
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+        std::fs::rename(path, &temp)?;
+        temps.push(temp);
+    }
+
+    let mut result = Vec::new();
+    for (index, ((_, base), temp)) in items.into_iter().zip(temps).enumerate() {
+        let prefix = 10 + (index as u32) * 10;
+        let base = if base.is_empty() { "mod".to_string() } else { base };
+        let target = custom_canonical.join(format!("{prefix:02}_{base}"));
+        std::fs::rename(&temp, &target)?;
+        result.push(steam::path_string(steam::tidy_path(&target)));
+    }
+
+    Ok(result)
+}
+
+fn order_key(path: &str) -> (u32, String) {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let (prefix, rest) = name.split_once('_').unwrap_or(("", name.as_str()));
+    (
+        prefix.parse::<u32>().unwrap_or(u32::MAX),
+        rest.to_ascii_lowercase(),
+    )
+}
+
+fn strip_order_prefix(name: &str) -> String {
+    let digits = name.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    if digits.len() != name.len() {
+        if let Some(rest) = digits.strip_prefix('_') {
+            return rest.to_string();
+        }
+    }
+    name.to_string()
 }
 
 fn current_custom(state: &AppState) -> Result<PathBuf, AppError> {
@@ -168,7 +305,7 @@ pub async fn set_mod_enabled(
     }
 
     install::move_entry(&source_canonical, &target)?;
-    Ok(steam::path_string(&target))
+    Ok(steam::path_string(steam::tidy_path(&target)))
 }
 
 #[tauri::command]

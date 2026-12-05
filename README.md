@@ -22,7 +22,10 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
   `tf/custom/<order>_<slug>/` with a `manifest.json`, then **enable/disable** (moves it to a local stash) and
   **uninstall**. RAR is refused with a clear message for now.
 - **Installed manager** — enabled/disabled groups, manifest thumbnails and names, class emblems, reveal in
-  Explorer, and a two-step delete.
+  Explorer, and a two-step delete. **Drag rows to change load order** (renames the `10_/20_` prefixes).
+- **Conflict detection** — every installed mod's file list is indexed (folder walks and VPK directory trees) in
+  SQLite; overlapping paths are grouped with the winning mod, shown as a per-mod overlap badge and an expandable
+  "N overlapping files" panel.
 - **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
   stars and live counts. Opening a class lists the mods installed in `tf/custom` for it (attributed by name and
   by `models/player/<class>` paths inside folders and VPK trees), and **Browse more skins** jumps to Browse with
@@ -41,10 +44,12 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ![Installing](docs/screenshots/install.jpg)
 
+![Load-order conflicts](docs/screenshots/conflicts.jpg)
+
 ## Not built yet
 
-Drag ordering, conflict detection, profiles, modded/vanilla launch, `modfortress://` one-click installs,
-RAR archives, update checks, the offline catalogue mirror, VPK merge. See [Roadmap](#roadmap).
+Profiles, modded/vanilla launch, `modfortress://` one-click installs, RAR archives, update checks, the offline
+catalogue mirror, VPK merge. See [Roadmap](#roadmap).
 
 ## Stack
 
@@ -124,8 +129,8 @@ Verified live against game id **297** (Team Fortress 2):
 guarding → payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → enable/disable
 (stash) → uninstall.
 
-**v0.3 — managing state.** Drag order (reserved `00_`, `10_`, `20_` prefixes), conflict index and "shadowed by"
-view, profiles, modded/vanilla launch, `modfortress://Mod,<id>,<fileId>` deep links (plus single-instance).
+**v0.3 — managing state (in progress).** Drag ordering and the conflict index ("shadowed by", winner per file)
+are in. Next: profiles, modded/vanilla launch, `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
 
 **v0.4 — sources beyond GameBanana.**
 

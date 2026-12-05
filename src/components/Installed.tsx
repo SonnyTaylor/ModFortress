@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import type { HTMLAttributes } from "react";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 
 import { api } from "../lib/api";
 import { cn, formatBytes, relativeTime } from "../lib/format";
-import type { InstalledEntry, Tf2State } from "../lib/types";
+import type { ConflictReport, InstalledEntry, Tf2State } from "../lib/types";
 import { Badge, EmptyState, ErrorBanner, Spinner } from "./ui";
-import { ExternalIcon, FolderIcon, RefreshIcon, TrashIcon } from "./icons";
+import { ChevronIcon, ExternalIcon, FolderIcon, GripIcon, RefreshIcon, TrashIcon } from "./icons";
 
 function Toggle({
   checked,
@@ -49,6 +50,9 @@ function EntryRow({
   onToggle,
   onUninstall,
   onReveal,
+  dragHandlers,
+  dragging,
+  dragOver,
 }: {
   entry: InstalledEntry;
   busy: boolean;
@@ -56,12 +60,34 @@ function EntryRow({
   onToggle: () => void;
   onUninstall: () => void;
   onReveal: () => void;
+  dragHandlers?: HTMLAttributes<HTMLLIElement>;
+  dragging?: boolean;
+  dragOver?: boolean;
 }) {
   const manifest = entry.manifest;
   const title = manifest?.modName ?? entry.name;
 
   return (
-    <li className={cn("flex items-center gap-3 px-4 py-3", !entry.enabled && "opacity-70")}>
+    <li
+      {...(dragHandlers ?? {})}
+      className={cn(
+        "flex items-center gap-3 px-4 py-3 transition",
+        !entry.enabled && "opacity-70",
+        dragging && "opacity-40",
+        dragOver && "bg-ember-500/10 ring-1 ring-inset ring-ember-500/30",
+      )}
+    >
+      {dragHandlers ? (
+        <span
+          className="cursor-grab text-zinc-600 transition hover:text-zinc-300 active:cursor-grabbing"
+          title="Drag to change load order"
+        >
+          <GripIcon className="h-4 w-4" />
+        </span>
+      ) : (
+        <span className="w-4" />
+      )}
+
       {manifest?.thumbnail ? (
         <img
           src={manifest.thumbnail}
@@ -91,12 +117,19 @@ function EntryRow({
           </p>
           {manifest && <Badge tone="accent">managed</Badge>}
           {!entry.enabled && <Badge tone="warn">disabled</Badge>}
+          {entry.conflictCount > 0 && (
+            <Badge tone="warn">
+              {entry.conflictCount} overlap{entry.conflictCount === 1 ? "" : "s"}
+            </Badge>
+          )}
         </div>
         <p className="mt-0.5 truncate text-[11px] text-zinc-500">
           {manifest ? (
             <span className="font-mono text-[10.5px]">{entry.name}</span>
+          ) : entry.kind === "vpk" ? (
+            "VPK archive"
           ) : (
-            entry.kind === "vpk" ? "VPK archive" : "Folder"
+            "Folder"
           )}
           {" · "}
           {formatBytes(entry.sizeBytes)} · {relativeTime(entry.modified)}
@@ -171,16 +204,23 @@ export default function Installed({
   onOpenSettings: () => void;
 }) {
   const [entries, setEntries] = useState<InstalledEntry[] | null>(null);
+  const [conflicts, setConflicts] = useState<ConflictReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [confirmPath, setConfirmPath] = useState<string | null>(null);
+  const [showConflicts, setShowConflicts] = useState(false);
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const [overIndex, setOverIndex] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setEntries(await api.scanCustom());
+      const scanned = await api.scanCustom();
+      setEntries(scanned);
+      // The scan refreshes the file index, so conflicts are read afterwards.
+      setConflicts(await api.modConflicts());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -231,6 +271,27 @@ export default function Installed({
 
   const enabled = entries?.filter((entry) => entry.enabled) ?? [];
   const disabled = entries?.filter((entry) => !entry.enabled) ?? [];
+
+  const move = async (from: number, to: number) => {
+    if (from === to) return;
+    const list = [...enabled];
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    setBusyPath("__reorder__");
+    try {
+      await api.setModOrder(list.map((entry) => entry.path));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyPath(null);
+    }
+  };
+
+  const labelFor = (path: string): string => {
+    const entry = entries?.find((item) => item.path === path);
+    return entry?.manifest?.modName ?? entry?.name ?? path;
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -298,21 +359,100 @@ export default function Installed({
           />
         )}
 
+        {conflicts && conflicts.totalFiles > 0 && (
+          <div className="mb-4 overflow-hidden rounded-xl border border-amber-500/25 bg-amber-500/[0.06]">
+            <button
+              type="button"
+              onClick={() => setShowConflicts((value) => !value)}
+              className="flex w-full items-center gap-2 px-4 py-2.5 text-left"
+            >
+              <Badge tone="warn">
+                {conflicts.totalFiles} overlapping file{conflicts.totalFiles === 1 ? "" : "s"}
+              </Badge>
+              <span className="min-w-0 flex-1 truncate text-[11.5px] text-amber-200/80">
+                tf/custom mounts alphabetically — earlier folders win the file.
+              </span>
+              <ChevronIcon
+                className={cn(
+                  "h-3.5 w-3.5 shrink-0 text-amber-300/70 transition-transform",
+                  showConflicts && "rotate-90",
+                )}
+              />
+            </button>
+            {showConflicts && (
+              <div className="max-h-72 overflow-y-auto border-t border-amber-500/20 px-4 py-1.5">
+                {conflicts.groups.map((group) => (
+                  <div key={group.file} className="border-b border-white/5 py-1.5 last:border-0">
+                    <p className="break-all font-mono text-[10.5px] text-zinc-300">{group.file}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      {group.mods.map((path) => (
+                        <span
+                          key={path}
+                          title={path}
+                          className={cn(
+                            "rounded px-1.5 py-0.5 text-[10px]",
+                            path === group.winner
+                              ? "bg-ember-500/15 text-ember-300"
+                              : "bg-white/5 text-zinc-400",
+                          )}
+                        >
+                          {labelFor(path)}
+                          {path === group.winner ? " · wins" : ""}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {enabled.length > 0 && (
           <div className="mb-4">
-            <p className="px-1 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
-              Enabled ({enabled.length})
-            </p>
+            <div className="flex items-baseline gap-2 px-1 pb-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
+                Enabled ({enabled.length})
+              </p>
+              <p className="text-[10.5px] text-zinc-600">drag to change load order</p>
+            </div>
             <ul className="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/5 bg-ink-850/60">
-              {enabled.map((entry) => (
+              {enabled.map((entry, index) => (
                 <EntryRow
                   key={entry.path}
                   entry={entry}
-                  busy={busyPath === entry.path}
+                  busy={busyPath !== null}
                   confirming={confirmPath === entry.path}
                   onToggle={() => void toggle(entry)}
                   onUninstall={() => void uninstall(entry)}
                   onReveal={() => void openPath(entry.path).catch(() => undefined)}
+                  dragging={draggingIndex === index}
+                  dragOver={overIndex === index && draggingIndex !== index}
+                  dragHandlers={{
+                    draggable: true,
+                    onDragStart: (event) => {
+                      event.dataTransfer.effectAllowed = "move";
+                      setDraggingIndex(index);
+                    },
+                    onDragOver: (event) => {
+                      event.preventDefault();
+                      if (overIndex !== index) setOverIndex(index);
+                    },
+                    onDragLeave: () => {
+                      setOverIndex((current) => (current === index ? null : current));
+                    },
+                    onDrop: (event) => {
+                      event.preventDefault();
+                      const from = draggingIndex;
+                      setDraggingIndex(null);
+                      setOverIndex(null);
+                      if (from !== null) void move(from, index);
+                    },
+                    onDragEnd: () => {
+                      setDraggingIndex(null);
+                      setOverIndex(null);
+                    },
+                  }}
                 />
               ))}
             </ul>
@@ -329,7 +469,7 @@ export default function Installed({
                 <EntryRow
                   key={entry.path}
                   entry={entry}
-                  busy={busyPath === entry.path}
+                  busy={busyPath !== null}
                   confirming={confirmPath === entry.path}
                   onToggle={() => void toggle(entry)}
                   onUninstall={() => void uninstall(entry)}

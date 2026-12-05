@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 
 use crate::error::AppError;
 use crate::util;
@@ -66,6 +67,20 @@ CREATE TABLE IF NOT EXISTS sync_state (
     next_page      INTEGER NOT NULL DEFAULT 1,
     total_records  INTEGER,
     last_synced_at INTEGER
+);
+
+-- Per-mod file index used for load-order conflict detection.
+CREATE TABLE IF NOT EXISTS mod_files (
+    mod_path  TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    PRIMARY KEY (mod_path, file_path)
+);
+CREATE INDEX IF NOT EXISTS idx_mod_files_path ON mod_files(file_path);
+
+CREATE TABLE IF NOT EXISTS mod_index_meta (
+    mod_path   TEXT PRIMARY KEY,
+    signature  TEXT NOT NULL,
+    indexed_at INTEGER NOT NULL
 );
 "#;
 
@@ -144,6 +159,101 @@ impl Db {
         conn.query_row("SELECT COUNT(*) FROM catalog_items", [], |row| row.get(0))
             .unwrap_or(0)
     }
+
+    /// Signature of the currently indexed copy of a mod, if any.
+    pub fn index_signature(&self, mod_path: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT signature FROM mod_index_meta WHERE mod_path = ?1",
+            params![mod_path],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    /// Replace the indexed file list for one mod.
+    pub fn replace_mod_files(
+        &self,
+        mod_path: &str,
+        signature: &str,
+        files: &[String],
+    ) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM mod_files WHERE mod_path = ?1", params![mod_path])?;
+        {
+            let mut insert =
+                tx.prepare("INSERT OR IGNORE INTO mod_files (mod_path, file_path) VALUES (?1, ?2)")?;
+            for file in files {
+                insert.execute(params![mod_path, file])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO mod_index_meta (mod_path, signature, indexed_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(mod_path) DO UPDATE SET signature = excluded.signature, indexed_at = excluded.indexed_at",
+            params![mod_path, signature, util::now_unix()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drop index rows for mods that are no longer enabled/present.
+    pub fn prune_mod_index(&self, keep: &[String]) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        if keep.is_empty() {
+            conn.execute("DELETE FROM mod_files", [])?;
+            conn.execute("DELETE FROM mod_index_meta", [])?;
+            return Ok(());
+        }
+        let mut statement = conn.prepare("SELECT DISTINCT mod_path FROM mod_files")?;
+        let known: Vec<String> = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .filter(|path| !keep.iter().any(|keep| keep == path))
+            .collect();
+        for path in known {
+            conn.execute("DELETE FROM mod_files WHERE mod_path = ?1", params![path])?;
+            conn.execute("DELETE FROM mod_index_meta WHERE mod_path = ?1", params![path])?;
+        }
+        Ok(())
+    }
+
+    /// Files claimed by more than one enabled mod.
+    pub fn conflict_groups(&self) -> Vec<crate::db::ConflictGroup> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut statement) =
+            conn.prepare("SELECT file_path, mod_path FROM mod_files ORDER BY file_path, mod_path")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return Vec::new();
+        };
+
+        let mut groups: Vec<ConflictGroup> = Vec::new();
+        for (file, mod_path) in rows.flatten() {
+            match groups.last_mut() {
+                Some(last) if last.file == file => last.mods.push(mod_path),
+                _ => groups.push(ConflictGroup {
+                    file,
+                    mods: vec![mod_path],
+                }),
+            }
+        }
+        groups.retain(|group| group.mods.len() > 1);
+        groups
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictGroup {
+    pub file: String,
+    pub mods: Vec<String>,
 }
 
 #[cfg(test)]
@@ -178,6 +288,36 @@ mod tests {
     fn catalog_schema_is_usable() {
         let (db, _guard) = temp_db();
         assert_eq!(db.catalog_count(), 0);
+    }
+
+    #[test]
+    fn indexes_files_and_finds_conflicts() {
+        let (db, _guard) = temp_db();
+        db.replace_mod_files(
+            "C:/tf/custom/10_a",
+            "sig-a",
+            &["models/player/scout.mdl".into(), "materials/skin.vmt".into()],
+        )
+        .unwrap();
+        db.replace_mod_files(
+            "C:/tf/custom/20_b",
+            "sig-b",
+            &["materials/skin.vmt".into()],
+        )
+        .unwrap();
+
+        let groups = db.conflict_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].file, "materials/skin.vmt");
+        assert_eq!(groups[0].mods.len(), 2);
+
+        // Re-indexing one mod replaces its rows rather than duplicating them.
+        db.replace_mod_files("C:/tf/custom/20_b", "sig-b2", &["other/file.txt".into()])
+            .unwrap();
+        assert!(db.conflict_groups().is_empty());
+
+        db.prune_mod_index(&["C:/tf/custom/10_a".to_string()]);
+        assert!(db.index_signature("C:/tf/custom/20_b").is_none());
     }
 
     /// Tiny tempdir helper to avoid pulling in the `tempfile` crate.

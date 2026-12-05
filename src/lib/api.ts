@@ -8,12 +8,14 @@ import type {
   ConflictReport,
   InstallReport,
   InstalledEntry,
+  LaunchResult,
   ModDetail,
   Profile,
   SearchPage,
   SectionInfo,
   Settings,
   Tf2State,
+  VanillaStatus,
 } from "./types";
 
 export class CommandError extends Error {
@@ -70,4 +72,7 @@ export const api = {
   saveProfile: (name: string) => call<Profile>("save_profile", { name }),
   applyProfile: (id: string) => call<ApplyProfileReport>("apply_profile", { id }),
   deleteProfile: (id: string) => call<void>("delete_profile", { id }),
+  launchGame: (vanilla: boolean) => call<LaunchResult>("launch_game", { vanilla }),
+  vanillaStatus: () => call<VanillaStatus>("vanilla_status"),
+  restoreVanilla: () => call<number>("restore_vanilla"),
 };

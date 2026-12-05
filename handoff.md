@@ -51,6 +51,11 @@ section first, then §2–§7 for the research.
   `steam://rungameid/440`.
 - **Verified** profiles against a throwaway TF2 tree with three mods: saved a profile, disabled two, applied it
   (both re-enabled, prefixes back to 10/20/30) and an extra fourth mod was disabled by the apply.
+- **Launch modes** — top-bar **Play** opens `steam://rungameid/440`; **Vanilla** stashes every enabled mod into
+  the stash, writes `vanilla_stash.json` (the exact folder list), then launches. A banner shows
+  "N mods stashed — Restore mods" until `restore_vanilla` puts back exactly those folders. Restore is manual on
+  purpose: auto-restoring on game-start needs process polling and crash handling, which is a follow-up.
+  (Steam launch was not exercised during testing to avoid starting the user's game; stash/restore/status were.)
 - **NSFW** — hidden or blurred per settings; `_bHasContentRatings` fallback in lists.
 - **Installed scanner** — `tf/custom` folders + `.vpk` files, sizes, "managed" detection via `manifest.json`,
   `workshop/` excluded. Each entry also gets best-effort **class attribution**: tokens in the entry name, plus
@@ -123,10 +128,9 @@ section first, then §2–§7 for the research.
 
 ### Next actions
 
-1. **Modded/vanilla launch** — vanilla = stash all enabled mods with a restore marker, launch, restore when the
-   game exits or on next app start (careful with crashes).
-2. `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
-3. RAR support (7z/zip/VPK are in), update checks against `_tsDateUpdated`.
+1. `modfortress://Mod,<id>,<fileId>` deep links + single-instance (and the GameBanana 1-click listing).
+2. Auto-restore for vanilla launch (poll for `hl2.exe`/`tf_win64.exe`, restore once booted, crash-safe marker).
+3. RAR support, update checks against `_tsDateUpdated`.
 4. Then sources: mastercomfig, huds.tf, tf2huds.dev.
 
 ---

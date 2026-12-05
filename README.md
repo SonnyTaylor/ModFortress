@@ -28,7 +28,8 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
   "N overlapping files" panel.
 - **Profiles** — save the current enabled set + load order as a named profile and re-apply it later; applying
   enables exactly the profile's mods, disables everything else and restores the ordering.
-- **Play** — launches Team Fortress 2 through Steam from the top bar.
+- **Launch modes** — **Play** launches TF2 through Steam; **Vanilla** stashes every enabled mod, launches, and
+  leaves a restore banner so mods can be put back once the game is closed.
 - **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
   stars and live counts. Opening a class lists the mods installed in `tf/custom` for it (attributed by name and
   by `models/player/<class>` paths inside folders and VPK trees), and **Browse more skins** jumps to Browse with
@@ -51,10 +52,12 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ![Profiles](docs/screenshots/profiles.jpg)
 
+![Vanilla launch](docs/screenshots/vanilla.jpg)
+
 ## Not built yet
 
-Modded/vanilla launch, `modfortress://` one-click installs, RAR archives, update checks, the offline catalogue
-mirror, VPK merge. See [Roadmap](#roadmap).
+`modfortress://` one-click installs, RAR archives, update checks, the offline catalogue mirror, VPK merge.
+See [Roadmap](#roadmap).
 
 ## Stack
 
@@ -134,8 +137,8 @@ Verified live against game id **297** (Team Fortress 2):
 guarding → payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → enable/disable
 (stash) → uninstall.
 
-**v0.3 — managing state (in progress).** Drag ordering, the conflict index ("winner per file") and saved profiles
-are in. Next: modded/vanilla launch, then `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
+**v0.3 — managing state (done).** Drag ordering, conflict index, profiles, modded/vanilla launch.
+**Next:** `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
 
 **v0.4 — sources beyond GameBanana.**
 

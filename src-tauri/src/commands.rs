@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use tauri::{AppHandle, State};
 
 use crate::error::AppError;
@@ -11,7 +12,10 @@ use crate::models::{self, BrowsePage, CategoryNode, ModDetail, SearchPage, Secti
 use crate::profiles;
 use crate::settings::Settings;
 use crate::steam::{self, InstalledEntry, Tf2State};
+use crate::util;
 use crate::AppState;
+
+const STEAM_LAUNCH_URL: &str = "steam://rungameid/440";
 
 const BROWSE_TTL_SECONDS: i64 = 300;
 const SEARCH_TTL_SECONDS: i64 = 300;
@@ -208,6 +212,137 @@ pub async fn apply_profile(
 #[tauri::command]
 pub async fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
     profiles::delete(&state.data_dir, &id)
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VanillaMarker {
+    stashed_at: i64,
+    folders: Vec<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VanillaStatus {
+    pub active: bool,
+    pub count: usize,
+    pub stashed_at: Option<i64>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchResult {
+    pub vanilla: bool,
+    pub stashed: usize,
+}
+
+fn vanilla_marker_path(state: &AppState) -> PathBuf {
+    state.data_dir.join("vanilla_stash.json")
+}
+
+fn read_vanilla_marker(state: &AppState) -> Option<VanillaMarker> {
+    let text = std::fs::read_to_string(vanilla_marker_path(state)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+#[tauri::command]
+pub async fn launch_game(
+    state: State<'_, AppState>,
+    vanilla: bool,
+) -> Result<LaunchResult, AppError> {
+    if vanilla {
+        if read_vanilla_marker(&state).is_some() {
+            return Err(AppError::Other(
+                "a vanilla launch is already pending — restore your mods first".to_string(),
+            ));
+        }
+        let custom = current_custom(&state)?;
+        let stash = state.data_dir.join("stash");
+        std::fs::create_dir_all(&stash)?;
+
+        let mut folders = Vec::new();
+        for entry in steam::scan_custom(Path::new(&custom))? {
+            let name = Path::new(&entry.path)
+                .file_name()
+                .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
+                .to_string_lossy()
+                .to_string();
+            let target = stash.join(&name);
+            if target.exists() {
+                return Err(AppError::Other(format!(
+                    "cannot stash {name}: it already exists in the stash"
+                )));
+            }
+            install::move_entry(Path::new(&entry.path), &target)?;
+            folders.push(name);
+        }
+
+        let marker = VanillaMarker {
+            stashed_at: util::now_unix(),
+            folders: folders.clone(),
+        };
+        let body = serde_json::to_string_pretty(&marker)
+            .map_err(|err| AppError::Other(format!("could not write the vanilla marker: {err}")))?;
+        std::fs::write(vanilla_marker_path(&state), body)?;
+
+        open::that(STEAM_LAUNCH_URL)
+            .map_err(|err| AppError::Other(format!("could not ask Steam to launch TF2: {err}")))?;
+
+        return Ok(LaunchResult {
+            vanilla: true,
+            stashed: folders.len(),
+        });
+    }
+
+    open::that(STEAM_LAUNCH_URL)
+        .map_err(|err| AppError::Other(format!("could not ask Steam to launch TF2: {err}")))?;
+    Ok(LaunchResult {
+        vanilla: false,
+        stashed: 0,
+    })
+}
+
+#[tauri::command]
+pub async fn vanilla_status(state: State<'_, AppState>) -> Result<VanillaStatus, AppError> {
+    Ok(match read_vanilla_marker(&state) {
+        Some(marker) => VanillaStatus {
+            active: true,
+            count: marker.folders.len(),
+            stashed_at: Some(marker.stashed_at),
+        },
+        None => VanillaStatus {
+            active: false,
+            count: 0,
+            stashed_at: None,
+        },
+    })
+}
+
+#[tauri::command]
+pub async fn restore_vanilla(state: State<'_, AppState>) -> Result<usize, AppError> {
+    let Some(marker) = read_vanilla_marker(&state) else {
+        return Ok(0);
+    };
+    let custom = current_custom(&state)?;
+    let stash = state.data_dir.join("stash");
+
+    let mut restored = 0usize;
+    for folder in marker.folders {
+        let source = stash.join(&folder);
+        if !source.exists() {
+            continue;
+        }
+        let target = Path::new(&custom).join(&folder);
+        if target.exists() {
+            return Err(AppError::Other(format!(
+                "cannot restore {folder}: it already exists in tf/custom"
+            )));
+        }
+        install::move_entry(&source, &target)?;
+        restored += 1;
+    }
+    let _ = std::fs::remove_file(vanilla_marker_path(&state));
+    Ok(restored)
 }
 
 fn order_key(path: &str) -> (u32, String) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "./lib/api";
-import type { AppStatus, BrowsePreset, Settings } from "./lib/types";
+import type { AppStatus, BrowsePreset, Settings, VanillaStatus } from "./lib/types";
 import Browse from "./components/Browse";
 import InstallTray from "./components/InstallTray";
 import Installed from "./components/Installed";
@@ -23,6 +23,9 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   // Locker (and future views) can hand Browse a category filter.
   const [browsePreset, setBrowsePreset] = useState<BrowsePreset | null>(null);
+  const [vanilla, setVanilla] = useState<VanillaStatus | null>(null);
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
 
   const boot = useCallback(async () => {
     setBootError(null);
@@ -54,6 +57,50 @@ export default function App() {
       .catch(() => undefined)
       .finally(() => window.setTimeout(() => setRefreshing(false), 500));
   }, []);
+
+  const refreshVanilla = useCallback(async () => {
+    try {
+      setVanilla(await api.vanillaStatus());
+    } catch {
+      /* status is best-effort */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVanilla();
+  }, [refreshVanilla]);
+
+  const launch = useCallback(
+    async (asVanilla: boolean) => {
+      setLaunching(true);
+      setLaunchError(null);
+      try {
+        await api.launchGame(asVanilla);
+        await refreshVanilla();
+        if (asVanilla) setRefreshToken((token) => token + 1);
+      } catch (err) {
+        setLaunchError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLaunching(false);
+      }
+    },
+    [refreshVanilla],
+  );
+
+  const restoreVanilla = useCallback(async () => {
+    setLaunching(true);
+    setLaunchError(null);
+    try {
+      await api.restoreVanilla();
+      await refreshVanilla();
+      setRefreshToken((token) => token + 1);
+      void boot();
+    } catch (err) {
+      setLaunchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLaunching(false);
+    }
+  }, [refreshVanilla, boot]);
 
   const handleQuery = (value: string) => {
     setQuery(value);
@@ -125,7 +172,39 @@ export default function App() {
             refreshing={refreshing}
             tf2={status.tf2}
             searchHint="Search Team Fortress 2 mods, sounds, sprays and scripts…"
+            onLaunch={launch}
+            launching={launching}
           />
+
+          {vanilla?.active && (
+            <div className="flex shrink-0 items-center gap-3 border-b border-amber-500/25 bg-amber-500/10 px-5 py-2 text-[12px] text-amber-200">
+              <span className="min-w-0 truncate">
+                Vanilla launch: {vanilla.count} mod{vanilla.count === 1 ? "" : "s"} stashed. Restore them once TF2
+                is closed.
+              </span>
+              <button
+                type="button"
+                onClick={() => void restoreVanilla()}
+                disabled={launching}
+                className="ml-auto shrink-0 rounded-md border border-amber-500/40 px-2 py-1 text-[11px] font-medium transition hover:bg-amber-500/15 disabled:opacity-50"
+              >
+                Restore mods
+              </button>
+            </div>
+          )}
+
+          {launchError && (
+            <div className="flex shrink-0 items-center gap-3 border-b border-red-500/25 bg-red-500/10 px-5 py-2 text-[12px] text-red-200">
+              <span className="min-w-0 truncate">{launchError}</span>
+              <button
+                type="button"
+                onClick={() => setLaunchError(null)}
+                className="ml-auto rounded px-1.5 text-[11px] text-red-200/70 hover:text-red-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
           <main className="min-h-0 flex-1 overflow-hidden">
             {route === "browse" && (

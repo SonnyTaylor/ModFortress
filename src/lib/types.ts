@@ -221,6 +221,17 @@ export interface ApplyProfileReport {
   missing: number;
 }
 
+export interface VanillaStatus {
+  active: boolean;
+  count: number;
+  stashedAt: number | null;
+}
+
+export interface LaunchResult {
+  vanilla: boolean;
+  stashed: number;
+}
+
 export interface Settings {
   tf2Path: string | null;
   showNsfw: boolean;

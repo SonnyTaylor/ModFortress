@@ -1,8 +1,7 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
-
 import { cn } from "../lib/format";
 import type { Tf2State } from "../lib/types";
 import { PlayIcon, RefreshIcon, SearchIcon } from "./icons";
+import { Spinner } from "./ui";
 
 export default function Topbar({
   query,
@@ -11,6 +10,8 @@ export default function Topbar({
   refreshing,
   tf2,
   searchHint,
+  onLaunch,
+  launching,
 }: {
   query: string;
   onQuery: (value: string) => void;
@@ -18,6 +19,8 @@ export default function Topbar({
   refreshing: boolean;
   tf2: Tf2State;
   searchHint: string;
+  onLaunch: (vanilla: boolean) => void;
+  launching: boolean;
 }) {
   return (
     <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-white/5 bg-ink-900/80 px-5">
@@ -47,15 +50,31 @@ export default function Topbar({
 
       <div className="flex items-center gap-2">
         {tf2.tf2Path && (
-          <button
-            type="button"
-            onClick={() => void openUrl("steam://rungameid/440").catch(() => undefined)}
-            title="Launch Team Fortress 2"
-            className="flex h-9 items-center gap-1.5 rounded-lg bg-ember-500 px-3 text-[12px] font-semibold text-ink-950 transition hover:bg-ember-400"
-          >
-            <PlayIcon className="h-3.5 w-3.5" />
-            Play
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => onLaunch(true)}
+              disabled={launching}
+              title="Stash every mod, then launch Team Fortress 2"
+              className="h-9 rounded-lg border border-white/10 bg-ink-850 px-2.5 text-[11.5px] font-medium text-zinc-300 transition hover:border-white/20 hover:text-zinc-100 disabled:opacity-50"
+            >
+              Vanilla
+            </button>
+            <button
+              type="button"
+              onClick={() => onLaunch(false)}
+              disabled={launching}
+              title="Launch Team Fortress 2"
+              className="flex h-9 items-center gap-1.5 rounded-lg bg-ember-500 px-3 text-[12px] font-semibold text-ink-950 transition hover:bg-ember-400 disabled:opacity-60"
+            >
+              {launching ? (
+                <Spinner className="h-3.5 w-3.5 text-ink-950" />
+              ) : (
+                <PlayIcon className="h-3.5 w-3.5" />
+              )}
+              Play
+            </button>
+          </>
         )}
 
         <span

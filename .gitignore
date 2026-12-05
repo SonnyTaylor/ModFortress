@@ -1,0 +1,15 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.local
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.pnp.cjs
+.pnp.*
+
+# Local screenshots and scratch output from UI verification
+.pi/
+*.tmp

@@ -1,0 +1,58 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import type {
+  AppStatus,
+  BrowsePage,
+  CategoryNode,
+  InstalledEntry,
+  ModDetail,
+  SearchPage,
+  SectionInfo,
+  Settings,
+  Tf2State,
+} from "./types";
+
+export class CommandError extends Error {
+  code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "CommandError";
+    this.code = code;
+  }
+}
+
+function toCommandError(raw: unknown): CommandError {
+  if (raw && typeof raw === "object" && "message" in raw) {
+    const value = raw as { code?: unknown; message?: unknown };
+    return new CommandError(
+      typeof value.code === "string" ? value.code : "unknown",
+      typeof value.message === "string" ? value.message : "Unknown error",
+    );
+  }
+  return new CommandError("unknown", String(raw));
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (raw) {
+    throw toCommandError(raw);
+  }
+}
+
+export const api = {
+  appStatus: () => call<AppStatus>("app_status"),
+  detectTf2: () => call<Tf2State>("detect_tf2"),
+  getSettings: () => call<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
+  scanCustom: () => call<InstalledEntry[]>("scan_custom"),
+  browse: (section: string, page: number, sort: string, categoryId: number | null) =>
+    call<BrowsePage>("browse", { section, page, sort, categoryId }),
+  search: (query: string, section: string | null, page: number) =>
+    call<SearchPage>("search", { query, section, page }),
+  modDetail: (section: string, id: number) => call<ModDetail>("mod_detail", { section, id }),
+  categoryTree: (section: string) => call<CategoryNode[]>("category_tree", { section }),
+  sections: () => call<SectionInfo[]>("sections"),
+  clearCache: () => call<void>("clear_cache"),
+};

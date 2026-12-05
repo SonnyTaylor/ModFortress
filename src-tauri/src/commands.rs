@@ -1,0 +1,243 @@
+//! Tauri commands: the entire IPC surface of the app.
+
+use tauri::State;
+
+use crate::error::AppError;
+use crate::gamebanana;
+use crate::models::{self, BrowsePage, CategoryNode, ModDetail, SearchPage, SectionInfo};
+use crate::settings::Settings;
+use crate::steam::{self, InstalledEntry, Tf2State};
+use crate::AppState;
+
+const BROWSE_TTL_SECONDS: i64 = 300;
+const SEARCH_TTL_SECONDS: i64 = 300;
+const DETAIL_TTL_SECONDS: i64 = 3600;
+const CATEGORY_TTL_SECONDS: i64 = 86_400;
+const SECTION_TTL_SECONDS: i64 = 86_400;
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStatus {
+    pub version: String,
+    pub data_dir: String,
+    pub db_path: String,
+    pub tf2: Tf2State,
+}
+
+#[tauri::command]
+pub async fn app_status(state: State<'_, AppState>) -> Result<AppStatus, AppError> {
+    let settings = state.settings.read().unwrap().clone();
+    Ok(AppStatus {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        data_dir: steam::path_string(&state.data_dir),
+        db_path: steam::path_string(&state.db_path),
+        tf2: Tf2State::detect(settings.tf2_path.as_deref()),
+    })
+}
+
+#[tauri::command]
+pub async fn detect_tf2(state: State<'_, AppState>) -> Result<Tf2State, AppError> {
+    let settings = state.settings.read().unwrap().clone();
+    Ok(Tf2State::detect(settings.tf2_path.as_deref()))
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, AppError> {
+    Ok(state.settings.read().unwrap().clone())
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> Result<Settings, AppError> {
+    let proxy_changed = settings.proxy != state.gb.proxy();
+    if proxy_changed {
+        state.gb.set_proxy(settings.proxy.clone())?;
+    }
+    settings.save(&state.data_dir)?;
+    *state.settings.write().unwrap() = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn scan_custom(state: State<'_, AppState>) -> Result<Vec<InstalledEntry>, AppError> {
+    let settings = state.settings.read().unwrap().clone();
+    let tf2 = Tf2State::detect(settings.tf2_path.as_deref());
+    let Some(custom_path) = tf2.custom_path else {
+        return Ok(Vec::new());
+    };
+    let entries = steam::scan_custom(std::path::Path::new(&custom_path))
+        .map_err(|err| AppError::Io(format!("could not read {custom_path}: {err}")))?;
+    Ok(entries)
+}
+
+#[tauri::command]
+pub async fn browse(
+    state: State<'_, AppState>,
+    section: String,
+    page: u32,
+    sort: String,
+    category_id: Option<i64>,
+) -> Result<BrowsePage, AppError> {
+    let page = page.max(1);
+    let sort = normalize_sort(&sort);
+    let key = format!("browse:v1:{section}:{page}:{sort}:{category_id:?}");
+
+    if let Some(body) = state.db.cache_get(&key) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            let mut result = models::parse_browse(&value, &section, page);
+            result.sort = sort;
+            result.category_id = category_id;
+            return Ok(result);
+        }
+    }
+
+    let url = gamebanana::browse_url(&section, page, &sort, category_id)?;
+    let value = state.gb.get_json(&url).await?;
+    state.db.cache_put(&key, &value.to_string(), BROWSE_TTL_SECONDS);
+
+    let mut result = models::parse_browse(&value, &section, page);
+    result.sort = sort;
+    result.category_id = category_id;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn search(
+    state: State<'_, AppState>,
+    query: String,
+    section: Option<String>,
+    page: u32,
+) -> Result<SearchPage, AppError> {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Err(AppError::InvalidInput("search query cannot be empty".into()));
+    }
+    let page = page.max(1);
+    let section = section.filter(|value| !value.trim().is_empty());
+    let key = format!("search:v1:{query}:{section:?}:{page}");
+
+    if let Some(body) = state.db.cache_get(&key) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            let mut result = models::parse_search(&value, &query, page);
+            result.section = section;
+            return Ok(result);
+        }
+    }
+
+    let url = gamebanana::search_url(&query, section.as_deref(), page)?;
+    let value = state.gb.get_json(&url).await?;
+    state.db.cache_put(&key, &value.to_string(), SEARCH_TTL_SECONDS);
+
+    let mut result = models::parse_search(&value, &query, page);
+    result.section = section;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn mod_detail(
+    state: State<'_, AppState>,
+    section: String,
+    id: i64,
+) -> Result<ModDetail, AppError> {
+    if id <= 0 {
+        return Err(AppError::InvalidInput("invalid mod id".into()));
+    }
+    let key = format!("detail:v1:{section}:{id}");
+
+    if let Some(body) = state.db.cache_get(&key) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(detail) = models::parse_detail(&value, &section, id) {
+                return Ok(detail);
+            }
+        }
+    }
+
+    let url = gamebanana::detail_url(&section, id)?;
+    let value = state.gb.get_json(&url).await?;
+    state.db.cache_put(&key, &value.to_string(), DETAIL_TTL_SECONDS);
+
+    models::parse_detail(&value, &section, id)
+        .ok_or_else(|| AppError::NotFound(format!("mod {id} could not be parsed")))
+}
+
+#[tauri::command]
+pub async fn category_tree(
+    state: State<'_, AppState>,
+    section: String,
+) -> Result<Vec<CategoryNode>, AppError> {
+    let url = gamebanana::category_tree_url(&section)?;
+
+    if let Some(body) = state.db.category_tree_get(&section, CATEGORY_TTL_SECONDS) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            return Ok(models::parse_categories(&value));
+        }
+    }
+
+    let value = match state.gb.get_json(&url).await {
+        Ok(value) => value,
+        // Sections without a category tree simply have no entries.
+        Err(AppError::GameBanana { code, .. }) if code == "NO_SUCH_ROUTE" => {
+            return Ok(Vec::new())
+        }
+        Err(err) => return Err(err),
+    };
+
+    state
+        .db
+        .category_tree_put(&section, &value.to_string());
+    Ok(models::parse_categories(&value))
+}
+
+#[tauri::command]
+pub async fn sections(state: State<'_, AppState>) -> Result<Vec<SectionInfo>, AppError> {
+    let url = format!("{}/Game/{}/CategoryTree", gamebanana::API_BASE, gamebanana::TF2_GAME_ID);
+    let key = "sections:v1";
+
+    if let Some(body) = state.db.cache_get(key) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            return Ok(models::parse_sections(&value));
+        }
+    }
+
+    let value = state.gb.get_json(&url).await?;
+    state.db.cache_put(key, &value.to_string(), SECTION_TTL_SECONDS);
+    Ok(models::parse_sections(&value))
+}
+
+#[tauri::command]
+pub async fn clear_cache(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.db.cache_clear();
+    Ok(())
+}
+
+fn normalize_sort(sort: &str) -> String {
+    const ALLOWED: [&str; 6] = [
+        "Generic_Newest",
+        "Generic_LatestUpdated",
+        "Generic_MostDownloaded",
+        "Generic_MostLiked",
+        "Generic_MostViewed",
+        "Generic_MostCommented",
+    ];
+    let requested = sort.trim();
+    if ALLOWED.contains(&requested) {
+        requested.to_string()
+    } else {
+        // Browse defaults to the community's favourites rather than newest.
+        "Generic_MostLiked".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_sort;
+
+    #[test]
+    fn keeps_known_sorts_and_falls_back() {
+        assert_eq!(normalize_sort("Generic_LatestUpdated"), "Generic_LatestUpdated");
+        assert_eq!(normalize_sort("Generic_Popular"), "Generic_MostLiked");
+        assert_eq!(normalize_sort(""), "Generic_MostLiked");
+    }
+}

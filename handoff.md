@@ -1,0 +1,436 @@
+# ModFortress — Handoff
+
+**Date:** session 1
+**Working dir:** `C:/Users/Sonny Taylor/Projects/ModFortress` — **empty** except `.pi/`. No git repo, no scaffolding, no code written yet.
+
+---
+
+## Session 2 update — 2026-12-05
+
+**Code exists now.** A working Tauri 2 + React/TS app lives in this repo; the research below is still the
+reference for *why*, but several of its open questions and a few of its API claims are now settled. Read this
+section first, then §2–§7 for the research.
+
+### What is built
+
+- **Stack as shipped:** Tauri 2.13 (Rust 1.100), React 19, TypeScript 5.9, Vite 7, Tailwind CSS 4,
+  `reqwest`/rustls, `rusqlite` (bundled SQLite, WAL), `serde`, `thiserror`. No state library; typed `invoke`
+  wrappers in `src/lib/api.ts`.
+- **Steam/TF2 detection** — `HKCU\Software\Valve\Steam\SteamPath`, `HKLM\...\WOW6432Node\Valve\Steam\InstallPath`
+  fallback, `steamapps/libraryfolders.vdf` parsed by a small hand-written VDF parser, validation via
+  `tf/gameinfo.txt`, manual override persisted in `%APPDATA%/com.modfortress.desktop/settings.json`.
+  Linux/macOS default paths included but untested.
+- **GameBanana browse** — Mods/Sounds/Sprays/Scripts for game 297, `Mod/Index` pagination (50/page),
+  six sorts, full nested category tree with class emblems for Skins, infinite scroll, per-section counts
+  from `Game/297/CategoryTree`.
+- **Search** — 500 ms debounce, per-section scoping, `_aSectionMatchCounts` surfaced, 15/page.
+- **Mod detail** — gallery, HTML-stripped description (safe plain text, no XSS surface), files with size /
+  MD5 / AV verdict / `_aAnalysisWarnings`, requirements with importance labels, direct download links.
+- **NSFW** — hidden or blurred per settings; `_bHasContentRatings` fallback in lists.
+- **Installed scanner** — `tf/custom` folders + `.vpk` files, sizes, "managed" detection via `manifest.json`,
+  `workshop/` excluded.
+- **SQLite cache** — TTLs: listings/search 5 min, detail 1 h, category trees 24 h; catalogue-mirror tables
+  (`catalog_items`, FTS5, `sync_state`) already migrated for the future mirror.
+- **Theming** — TF2 Build font (provided by the user), warm charcoal palette, RED/gold/BLU top stripe,
+  class emblems in the category rail.
+
+### Verified API facts that amend §3
+
+- **Valid sorts (brute-forced):** `Generic_Newest`, `Generic_LatestUpdated`, `Generic_MostDownloaded`,
+  `Generic_MostLiked`, `Generic_MostViewed`, `Generic_MostCommented`. `Generic_RecentlyUpdated` etc. are 400.
+- **Detail requires `_csvProperties`, and the list is section-specific.** `GET /Mod/{id}` with no properties
+  returns `200 {"_sErrorCode":"INPUT_ERRORS", ... "No record properties were requested"}`. `_sVersion` is
+  rejected for Sounds; `_aArchivedFiles`, `_bHasFiles` and `_bHasContentRatings` are rejected even on Mod
+  detail (`UNKNOWN_PROPERTY` fails the whole request). Working sets are in `gamebanana::detail_properties`.
+- **List rows** carry `_tsDateModified` (not `_tsDateUpdated`) and omit `_bIsNsfw`; `_bHasContentRatings` is
+  the list-time proxy.
+- **Errors can be a 200 body with `_sErrorCode`, or a 0-byte body.** Both handled.
+- **§3.8 count discrepancy explained:** the ten TF2 mod root categories sum to *exactly* the `Mod/Index`
+  total (32,765). `CategoryTree`'s 83,420 and `Subfeed`'s 81,733 include trashed/withheld submissions
+  (Core exposes `Trash().bIsTrashed()` / `Withhold().bIsWithheld()`). Pagination must use `Mod/Index`.
+- **Category models exist per section:** `ModCategory`, `SoundCategory`, `SprayCategory`, `ScriptCategory`
+  all answer `NestedStructure?_idGameRow=297` (200).
+
+### Decisions taken (was §8, defaults chosen to unblock)
+
+1. **v1 scope** — browse + install first; HUDs/configs are content types through the same pipeline, not a
+   separate mode.
+2. **Storage/activation** — copy into `tf/custom/NN_slug/` with `manifest.json`. Junctions and generated VPKs
+   deferred until measured against TF2's search-path walker.
+3. **Catalogue** — live API + SQLite cache for v1; opt-in offline mirror later (schema ready, FTS5 included).
+4. **Branding** — ModFortress, MIT, public repo.
+5. **Extra sources** — GameBanana only for now; **mastercomfig** (github.com/orgs/mastercomfig/repositories),
+   **huds.tf** and **tf2huds.dev** are the agreed next sources, behind a per-source adapter.
+
+### Toolchain notes (repeat these or you'll lose an hour)
+
+- Tauri 2.13 requires **rustc ≥ 1.92**; the machine had 1.90 → `rustup update stable` (now 1.100).
+- On this machine, `beforeDevCommand`/`beforeBuildCommand` must call Node binaries directly
+  (`node node_modules/vite/bin/vite.js`) — spawning the `vite` shim from Tauri fails with
+  "'vite' is not recognized".
+- `pnpm create tauri-app` also fails to resolve its bin here; the scaffold was written by hand.
+- UI verification: run `pnpm tauri dev` with
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`, then use `scripts/cdp.mjs`
+  (`wait` / `shot` / `eval` / `console`). `Page.captureScreenshot` can omit image layers while the window is
+  occluded by a fullscreen game — that is a capture artifact, not a rendering bug.
+- `tauri build` needs the full icon set; it was generated with `pnpm tauri icon src-tauri/icons/icon.png`
+  from the Pillow-made source icon (`scripts/make_icon.py`).
+
+### Verification done
+
+- `cargo test`: 23 unit tests (url building, VDF, HTML→text, model parsing, cache TTLs, Steam path validation).
+- `cargo test -- --ignored`: one live test hitting browse, search, detail and category tree for real.
+- `pnpm check` + `pnpm build` clean; `pnpm tauri build --no-bundle` (release) exercised.
+- App launched and driven through the DevTools protocol: browse, category filter, class icons, search,
+  detail panel, settings, installed view. Screenshots in `docs/screenshots/`.
+
+### Next actions
+
+1. **Install pipeline** — download → MD5 verify → archive sniff → zip-slip guard → payload-root detection →
+   `tf/custom/NN_slug/` + `manifest.json`; progress events to the UI.
+2. Enable/disable + drag order + conflict index ("A shadows B").
+3. Profiles, modded/vanilla launch, `modfortress://` deep links + single-instance.
+4. Then sources: mastercomfig, huds.tf, tf2huds.dev.
+
+---
+
+## 1. What the user asked for
+
+Verbatim intent, in order:
+
+1. *"lets make a modern mod manager for Team Fortress 2, similar to something like https://github.com/Slush97/grimoire im thinking we use tauri."*
+2. *"Also how can we pull from gamebanana?"*
+3. *"make a handoff.md of everything ive asked so far and everything youve learnt, i will pass this to a different agent"*
+
+So: a **greenfield Tauri desktop app**, TF2-focused, UX/feature bar = Grimoire, mod source = **GameBanana**. Nothing has been built yet. No tech decisions have been locked by the user beyond "Tauri" and "like Grimoire".
+
+**Nothing in this doc is a commitment** — it is research + a proposed plan. The open decisions in §8 are unresolved.
+
+---
+
+## 2. Reference project: Grimoire (important correction)
+
+- Repo: https://github.com/Slush97/grimoire — **it is a mod manager for Deadlock, not TF2**.
+- **It is Electron, not Tauri.** Evidence: README dev section requires Node 24 + pnpm 12, `pnpm dev` rebuilds `better-sqlite3` "for the installed Electron version", scripts `pnpm package:win|linux|mac`. So "like Grimoire" = *UX/feature bar*, not stack.
+- Deadlock game ID on GameBanana = `20948`.
+
+### Grimoire feature set worth matching/adapting
+- Browse + install from GameBanana: download queue, automatic ZIP/7Z/RAR extraction, one-click `gb1click://` installs, collection import by URL.
+- Enable / disable / reorder / bulk-select / delete, backed by an **offline SQLite catalog with FTS**.
+- **Conflict detection** for mods overwriting the same file paths.
+- Merge several mods into one VPK; extract individual sources back out.
+- Launch **Modded** vs **Vanilla** profile from the sidebar (vanilla temporarily stashes mods, auto-restores once game starts).
+- Per-hero "Locker" (2D + live 3D previews), ability VFX recolor, per-ability sound picker.
+- Autoexec manager; save/swap/share mod profiles (short codes + `.modprofile.json`).
+- Opt-in extras: Steam sign-in publishing, stats API, crosshair designer.
+- Explicit privacy posture: no telemetry, only GitHub (updates) + GameBanana (catalog/update checks/thumbnails). Documented at grimoiremods.com/docs/privacy.
+- Ships `SHA256SUMS` + build provenance attestations, Azure Trusted Signing on Windows, MIT.
+
+### Grimoire's GameBanana doc (very useful, they hit the same walls)
+`https://raw.githubusercontent.com/Slush97/grimoire/main/docs/gamebanana_api_reference.md`
+Key claims from it (written for Deadlock but API-general):
+- Two APIs: legacy Core `https://api.gamebanana.com` (introspection only) and modern REST `https://gamebanana.com/apiv11`.
+- API sometimes returns **empty 0-byte bodies instead of JSON errors** → must validate body before parsing.
+- List endpoints return **sparse data**; `_bIsNsfw` often absent in lists, present in Detail. Proxy flag: `_bHasContentRatings`.
+- `_nDownloadCount` **not** in Subfeed/list views, only Detail.
+- Search `_nPerpage` is **ignored, forced to 15**; `_aMetadata._aSectionMatchCounts` gives free per-model counts.
+- Categories: `/Util/{CategoryModel}/NestedStructure?_idGameRow=<gameId>`; filter listings with `_aFilters[Generic_Category]=<id>` (parent includes descendants).
+- Requirement rows `_aRequirements` = `[name,url,importance,state]`, importance `1`=Required, `2`=Recommended; `ProfilePage` expands labels.
+- Download = get Detail → pick `_aFiles[]` entry → `https://gamebanana.com/dl/{_idRow}`.
+- Client-side rate limit they chose: **10 req/s, burst 20**; debounce search ≥500ms; expect temporary IP bans (429) for aggressive polling.
+- Browse uses 50 records/page, one page in flight, session cache expiring after 5 min, no polling.
+
+---
+
+## 3. GameBanana API — VERIFIED LIVE THIS SESSION
+
+All of the below was actually executed with `curl`/`fetch` today. Where something failed, the exact error is recorded so the next agent doesn't repeat it.
+
+### 3.1 Identity
+- TF2 game id = **297**.
+  `GET https://gamebanana.com/apiv11/Util/Game/NameMatch?_sName=Team%20Fortress%202` → `_aRecords[0] = {_idRow: 297, _sName: "Team Fortress 2"}`. (Also returned: 5418 "TF2 Classified", 22251 "Gold Rush", 1796 "TF2D", 19093 "TF2 Classic: Community Edition".)
+
+### 3.2 Sections available for game 297
+`GET https://gamebanana.com/apiv11/Game/297/CategoryTree` → array of sections + counts:
+
+| Model | Plural | Items |
+|---|---|---|
+| Mod | Mods | 83,420 |
+| Sound | Sounds | 27,235 |
+| Spray | Sprays | 10,136 |
+| Thread | Threads | 9,814 |
+| Request | Requests | 3,409 |
+| Question | Questions | 2,306 |
+| WiP | WiPs | 1,393 |
+| Script | Scripts | 1,373 |
+| Tutorial | Tutorials | 405 |
+| Concept | Concepts | 209 |
+| Blog | Blogs | 180 |
+| Poll | Polls | 184 |
+| News | News | 117 |
+| Tool | Tools | 106 |
+| Project | Projects | 72 |
+| Ware | Wares | 25 |
+| Jam | Jams | 4 |
+| Contest | Contests | 3 |
+
+**A TF2 mod manager must query at least `Mod` + `Sound` + `Spray` + `Script`.** Maps, HUDs, skins, effects all live *inside* `Mod` (see 3.4).
+
+### 3.3 Feed / listing endpoints
+```
+GET https://gamebanana.com/apiv11/Game/297/Subfeed?_nPage=1&_nPerpage=15&_sSort=...   ← 200
+```
+- `_aMetadata._nRecordCount = 81,733` (all sections combined), `_bIsComplete` flags more pages.
+- `_nPerpage` effectively **15** here.
+
+```
+GET https://gamebanana.com/apiv11/Mod/Index?_aFilters[Generic_Game]=297&_nPage=1&_nPerpage=50&_sSort=Generic_Newest
+```
+- 200 OK. Per-model listing for a single game. **This is the endpoint to sync a catalog from.**
+- `_nRecordCount = 32,765`.
+- `_nPerpage` **max is 50** → error `{"_sErrorCode":"INPUT_ERRORS","_aErrorData":{"_nPerpage":{"_sErrorCode":"INVALID_PERPAGE","_sErrorMessage":"`_nPerpage` cannot exceed 50"}}}`.
+- `_csvProperties` works fine here, e.g. `_csvProperties=_idRow,_sName,_sProfileUrl,_aSubCategory,_tsDateAdded`.
+- Category scoping works: `_aFilters[Generic_Category]=7951` → 200, 20,149 records (that's global `Skins`, not TF2-only, as expected).
+- Unfiltered `Mod/Index` → 577,750 records globally. Don't do that.
+
+**Valid `_sSort` aliases discovered by brute force** (400 `UNKNOWN_SORT` = "Sort alias not recognized"):
+- ✅ `Generic_Newest`, `Generic_MostDownloaded`, `Generic_MostLiked`
+- ❌ `default`, `Generic_Latest`, `Generic_Popular`, `Generic_BestMatch`, `Generic_BestRated`, `Generic_Liked`, `Generic_LastUpdated`, `Generic_Updated`, `date`, `new`, `downloads`
+- Not yet found: an explicit "recently updated" sort. (Grimoire's UI exposes "Recently Updated" + "Popularity" — so aliases exist; the brute-force list above is just incomplete. Try `Generic_LastModified`, `Generic_UpdatedAt`, or read Grimoire's source.)
+
+**Date filtering: not solved.** `_aFilters[Generic_DateAdded]=168` and `_aFilters[Generic_Date]=168` both → `UNKNOWN_FILTER`. Need to find the real alias (or filter client-side on `_tsDateAdded`, which is fine for a local catalog).
+
+**Search:**
+```
+GET https://gamebanana.com/apiv11/Util/Search/Results?_sSearchString=scout&_idGameRow=297&_sModelName=Mod&_nPerpage=2
+```
+- 200 OK, `_nPerpage` forced to **15** regardless.
+- Observed `_nRecordCount: 1000` for "scout" — looks like a **result cap at 1000**, not a true total. Treat as truncated.
+- `_aMetadata._aSectionMatchCounts` gives per-model breakdown (per Grimoire doc; not printed this session).
+
+### 3.4 TF2 Mod category tree (10 roots) — verified via `/Util/ModCategory/NestedStructure?_idGameRow=297`
+```
+Castaways [163] (3)      Maps[164](10), Other/Misc[171], Skins[170]
+Decal Tool [17411] (4)   Clan Pride[17414], Conscientious Objector[17415], Flair![17412], Photo Badge[17413]
+Effects [1090] (13)      Blob Shadows[1107], Blood[1096], Bullet Impact[1098], Crit Hit Icons[1094],
+                         Crosshairs[1105], Explosions[1101], Flamethrowers[1103], Medic Beam[1092],
+                         Muzzle Flashes[1106], Other/Misc[1091], Rocket Trails[1100], Scopes[1095],
+                         Teleporter Effects[1093]
+Game Files [2774] (8)    Bot Support[2782], Cursors[2787], Localization[2784], Modpacks[2783],
+                         Other/Misc[2776], Patches & Updates[2775], Population Files[2780], VScript[20983]
+GUIs [1644] (8)          HUDs[1649], Icons[1648], Language Patches[1655], Loading Screen[1650],
+                         Logos[1654], Menu[1653], Menu Backgrounds[1646](1), Other/Misc[1645]
+Maps [5371] (22)         Achievement/Idle[5383], Arena[5387], CTF[5374], CP[5373], Deathmatch[5376],
+                         Deathrun[5395], Jump[5386], KOTH[5385], MvM[5394], Map Packs[5377],
+                         Other/Misc[5372](16), Parkour[32051], Pass Time[15338], Payload[5379](1),
+                         Player Destruction[5411], Robot Destruction[5402], Special Delivery[5393],
+                         Surf[5382], Territorial Control[5406], Training[5403], Vs. Saxton Hale[5389],
+                         Zombie Gamemodes[5384]
+Prefabs [396] (6)        AI[402], Buildings[398], Game Modes[400], Other/Misc[397], Structures[401], Vehicles[399]
+Serverside Weapons [39068] (0)
+Skins [7951] (26)        All Class[8018](17), Festive Item Decorations[8220], Health and Ammo[8011],
+                         Intelligence Briefcase[8000], Lightwarp[8162], Map Props/Decals[8010],
+                         Multi Class[7970](10), Other[7993](3), Packs[7994](3), Payloads[8164],
+                         Projectiles[8172], Ragdolls[8023], Robots[8156](2), Scream Fortress NPCs[8061](4),
+                         Shells[8015], Stat Clock[48201], The Demoman[7968](24), The Engineer[7958](18),
+                         The Heavy[7954](24), The Medic[7964](15), The Pyro[7956](27),
+                         The Scout[7962](27), The Sniper[7966](22), The Soldier[7960](24),
+                         The Spy[7952](25), War Paints[8194]
+Textures [587] (4)       Calendars[591], Other/Misc[588], Skybox Textures[589], Water[42569]
+```
+Design implication: a "TF2-first" UI can group by **Skins (per class) / GUIs·HUDs / Effects / Maps / Sounds(scalar section) / Game Files** and still show the raw tree as an advanced filter.
+
+### 3.5 Mod detail + download — verified response shape
+`GET https://gamebanana.com/apiv11/Mod/671637/ProfilePage?_csvProperties=_idRow,_sName,_aFiles,_aCategory,_sVersion,_bIsNsfw,_nDownloadCount`
+
+- Mod-level: `_sDownloadUrl: "https://gamebanana.com/mods/download/671637"` (page/redirect, **not** a direct file), `_nDownloadCount`, `_nUpdatesCount`, `_bHasUpdates`, `_nLikeCount`/`_nThanksCount`, `_aPreviewMedia._aImages[]` (each has `_sBaseUrl` + `_sFile`/`_sFile220`/`_sFile530`/`_sFile100`).
+- Files: `_aFiles[]` entries carry:
+  - `_idRow` (file id), `_sFile` (filename e.g. `ankle_biter.zip`), `_nFilesize` (bytes), `_tsDateAdded`
+  - `_sDownloadUrl: "https://gamebanana.com/dl/1918738"` ← **this is the direct download**
+  - `_sMd5Checksum` ← verify after download
+  - `_sAnalysisState`/`_sAnalysisResult`/`_sAvState`/`_sAvResult` (GameBanana runs AV + archive analysis)
+  - `_aAnalysisWarnings` — e.g. `{"contains_exe":[".../KilliconInstaller.exe",".../HLExtract.exe"]}` ← **surface this in the UI before install**
+  - `_bHasContents`, `_bIsArchived`, `_sDescription`
+  - `_aModManagerIntegrations[]`
+- `_aArchivedFiles[]` = superseded versions; useful for pinning old versions.
+
+### 3.6 One-click install / mod-manager integration (big finding)
+Every file carries `_aModManagerIntegrations`, e.g.:
+```json
+{"_sModManagerAlias":"Modboy",
+ "_sDownloadUrl":"modboy://Mod,671637,1918738",
+ "_idToolRow":6321,
+ "_aGameRowIds":[4254,2,4660,4,34,262,263,6651,312,9,5,249,292,222,3456,296,4537,297,5418,...]}
+```
+So GameBanana's generic one-click contract is:
+
+```
+<your-scheme>://<ModelName>,<ModId>,<FileId>
+```
+and the mod page renders a "1-Click Install" button if your app registered that scheme **and** your app is listed as an integrated installer. Prior art with real schemes: `modboy://`, `hedgemm://` (Hedge Mod Manager), `gb1click://` (Grimoire), `g3m://`, `cmcmm://`, `grimoire://`.
+Registration path: GameBanana wiki **"1-Click Mod Installers"** → https://gamebanana.com/wikis/1999 (page body is JS-rendered; the list of integrated installers + how to apply needs reading in a browser or via the wiki's edit/API). Grimoire's installer "registers the `grimoire:` URL handler" via NSIS, and they ship a GameBanana Tool entry (tools/22583) that displays their download badge.
+
+**Action for us:** scheme `modfortress://Mod,<modId>,<fileId>` (Tauri `deep-link` plugin + single-instance plugin), graceful fallback to `https://gamebanana.com/dl/<fileId>` when only a mod id is given.
+
+### 3.7 Endpoints that do NOT exist (don't retry)
+- `GET /ModCategory/7951/Index` → `404 {"_sErrorCode":"NO_SUCH_ROUTE"}`. Use `Mod/Index?_aFilters[Generic_Category]=<id>`.
+- `GET https://gamebanana.com/apiv11/Core/List/Section/AllowedSorts?itemtype=Mod` → `404 NO_SUCH_ROUTE`. Core endpoints live on `https://api.gamebanana.com` (`/Core/Item/Data/AllowedFields?itemtype=Mod`, `/Core/List/Section/AllowedSorts?itemtype=Mod`), not apiv11.
+- `/Mod/Index` with a bogus `_sSort` returns 400 `INPUT_ERRORS`/`UNKNOWN_SORT`, not an empty list.
+
+### 3.8 Data inconsistency to investigate
+`Game/297/Subfeed._nRecordCount` = **81,733** and `CategoryTree` says `Mod: 83,420`, but `Mod/Index?_aFilters[Generic_Game]=297._nRecordCount` = **32,765**. These should roughly agree. Likely causes: the Generic_Game filter only counts items whose primary game row is exactly 297; or the Index excludes certain categories/trash/withheld; or multi-game submissions. **Verify before trusting any pagination math** — a catalog sync that stops at 32,765 may silently miss half the TF2 mods. Cross-check a known mod id and a per-category sum.
+
+---
+
+## 4. TF2 modding model — what the manager actually has to do
+
+Sources: TF2's own `tf/gameinfo.txt` (SteamDatabase/GameTracking-TF2), GameBanana tutorials, community tool READMEs.
+
+### 4.1 Engine search paths (verbatim from `tf/gameinfo.txt`, `FileSystem/SearchPaths`)
+```
+game+mod+custom_mod   tf/custom/*                      ← ALL user mods mount here, alphabetical, boot only
+game_lv               tf/tf2_lv.vpk
+game+mod              tf/tf2_textures.vpk
+game+mod              tf/tf2_sound_vo_english.vpk
+game+mod              tf/tf2_sound_misc.vpk
+game+mod+vgui         tf/tf2_misc.vpk
+game                  |all_source_engine_paths|hl2/hl2_textures.vpk
+game                  |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk
+game                  |all_source_engine_paths|hl2/hl2_sound_misc.vpk
+game+vgui             |all_source_engine_paths|hl2/hl2_misc.vpk
+platform+vgui         |all_source_engine_paths|platform/platform_misc.vpk
+mod+mod_write+default_write_path   |gameinfo_path|.
+game+game_write       tf
+gamebin               tf/bin
+game                  |all_source_engine_paths|hl2
+platform              |all_source_engine_paths|platform
+game+download         tf/download                     ← server-downloaded junk, searched last
+```
+Valve's own comment: *"First, mount all user customizations. This will search for VPKs and subfolders and mount them in alphabetical order… Note that this folder is scanned only when the game is booted."*
+
+Consequences:
+1. **`tf/custom/*` is the correct install target.** It survives TF2 updates (unlike editing `tf/*.vpk` or loose files under `tf/`), and needs no preloader.
+2. **Every change requires a game restart** — the folder is scanned at boot only. UI must say this.
+3. Each entry under `custom/` is mounted *alphabetically*. Community convention (GB tutorial `gamebanana.com/tuts/20086`) is **reverse/backwards alphabetical priority — i.e. names earlier in the alphabet win**, and **a VPK beats a loose folder**. That tutorial is secondhand; *verify empirically before encoding it as truth.* Practical implication either way: **order is expressed by the folder/VPK name**, so a manager must rename to insert order, e.g. `00_core_hud/`, `10_effects/`, `20_weapons/`. Do not rely on filesystem mtime.
+4. `tf/download/` is searched **last** — never install there.
+5. Folders are mounted **recursively as one search path each**; a mod's internal layout must be engine-relative (`materials/…`, `models/…`, `sound/…`, `resource/…`, `scripts/…`, `particles/…`).
+
+### 4.2 Consequences that shape the whole app
+- **One file per path.** Two mods touching `resource/ui/hudplayerhealth.res` cannot both win — that's exactly why conflict detection is table stakes, and why tools like TF2-Config-Master exist (its README: *"`tf/custom/` only loads one file per path… the game will silently load only one of them"*).
+- **VPK vs loose files.** Many GameBanana TF2 uploads are `.vpk`; many are `.zip` with a folder tree; some are both. A manager must handle: single `.vpk`, N `.vpks`, loose tree, nested wrapper folder, and mixed.
+- **Config/HUDs are a different beast.** `autoexec.cfg`/`<class>.cfg`/`hudlayout.res` etc. — CFG execution, `exec` from a custom folder, and Steam launch options (Steam stores per-app launch options in `userdata/<id>/config/localconfig.vdf`) all need dedicated handling; a "copy files" model is not enough. Whether `exec` reads `.cfg` out of `tf/custom` is **unverified** — test it.
+- **`sv_pure` / Casual.** Custom content is blocked on Valve servers by default; the community tool "Casual Preloader" (GameBanana tools/19049) exists to push particles/models/materials onto casual servers. A good manager should label mods "works on casual / requires preloader / offline+community servers only".
+- **Archive safety.** GameBanana uploads include `.exe` installers (see `_aAnalysisWarnings.contains_exe` above). Policy needed: never execute, extract-archive-only, reject paths escaping the target, size caps.
+
+### 4.3 Prior art to study (all TF2, all different)
+- **TF2Tools v6** (github.com/PhongGuy/TF2Tools) — native desktop app: HUD/hitsound/killsound/crosshair/graphics packs, finds TF2 through Steam, installs into `custom`, library + one-click revert. Closest competitor.
+- **Casual Preloader** (gamebanana.com/tools/19049) — sv_pure bypass for casual.
+- **VPK Manager** (GB tut 13402) — legacy `.exe`, VPK folder + install flow; shows the old UX.
+- **TF2-Config-Master** (github.com/arroyoquiel/TF2-Config-Master) — merges competing `autoexec.cfg`/class cfgs from VPKs/ZIPs/folders; good reference for cfg merge semantics.
+- **Forrest TF2 Manager** (github.com/WiredWest/forrest-tf2-manager) — *server* management + SteamCMD, adjacent not overlapping.
+- **huds.tf / hudson.tf / tf2hud.com** — HUD catalogs outside GameBanana; potential second source. tf2hud.com has a clean 5-step install doc.
+- **mastercomfig** — the de-facto performance-config package; any TF2 manager gets asked to install it.
+
+---
+
+## 5. Proposed architecture (proposal only — not approved)
+
+### 5.1 Stack
+- **Tauri 2** (user's choice). Rust backend, React + TypeScript + Vite frontend, Tailwind + shadcn/ui. Windows WebView2 / WebKitGTK / WKWebView.
+  Docs via ctx7: library id **`/tauri-apps/tauri-docs`** (use `MSYS_NO_PATHCONV=1 npx ctx7@latest docs "//tauri-apps/tauri-docs" "..."` in git-bash or the leading slash gets mangled).
+  Verified pattern from docs: async `#[tauri::command]` taking `tauri::State<'_, T>` + `WebviewWindow`, registered with `.manage(...)` and `.invoke_handler(tauri::generate_handler![...])`.
+- Crates to evaluate (not yet vetted): `reqwest` (+rustls), `tokio`, `serde`/`serde_json`, `rusqlite` (bundled SQLite + FTS5) or `tauri-plugin-sql`, `zip`, `sevenz-rust2`, `unrar`, a `vpk` crate for reading Valve VPKs, `walkdir`, `sha2`/`md-5`, `keyring` (Steam token, optional), `notify`.
+- Tauri plugins: `deep-link` (URI scheme), `single-instance` (required for deep links), `updater`, `opener`, `dialog`, `process` (to launch Steam), `log`.
+- **Architecture rule:** all HTTP + filesystem work in Rust. The webview never talks to gamebanana.com directly (no CORS fights, no token leakage, one rate limiter, easy caching/proxy support).
+
+### 5.2 Storage model (the key design decision)
+- Central library: `%APPDATA%/ModFortress/library/<modKey>/` containing the extracted payload + `manifest.json` (source, modId, fileId, md5, version, files[], order, enabled, install date).
+- `tf/custom/` is the *active surface*. Three options — **unresolved, see §8**:
+  1. **Copy** into `tf/custom/NN_<slug>/` on enable, delete on disable. Dumb, robust, cross-platform, doubles disk and makes enable/disable slow for big map packs.
+  2. **Junction/symlink** (`mklink /J` on Windows works without admin; symlinks need dev mode). Fast, but TF2's search-path walker and `sv_pure`/preloader tooling may behave oddly with reparse points — **must be tested**.
+  3. **Ship a per-mod VPK** generated at enable time, mounted from `custom/`. Best fidelity to "VPK beats folder", enables real ordering, but requires writing a VPK packer and rebuilding on every toggle.
+- Ordering is encoded in the folder name prefix. Reserve gaps (`00_`, `10_`, `20_`…) so drag-reorder doesn't require renaming everything.
+- **Conflict index:** per-mod sorted file-path list stored in SQLite → collisions computed with a single indexed query. Show "A wins, B is shadowed" using current order.
+- **Safety:** refuse to touch anything outside `tf/custom/` (and a managed `tf/cfg` section for config mods) unless the user explicitly opts into "advanced". Always write a `manifest.json` per installed folder so we can uninstall cleanly, and keep a JSON backup of `custom/` state before first mutation.
+
+### 5.3 Steam / game detection
+- Windows: `HKCU\Software\Valve\Steam` → `SteamPath`; parse `steamapps/libraryfolders.vdf` for every library; find app **440**; validate `common/Team Fortress 2/tf/gameinfo.txt` exists.
+- Linux: `~/.steam/steam`, `~/.local/share/Steam`, plus `libraryfolders.vdf`; also Flatpak path.
+- Launch: `steam -applaunch 440 <args>` (optionally `-applaunch 440 -novid`). Per-profile launch options require editing `userdata/<steamid>/config/localconfig.vdf` → `UserLocalConfigStore/Software/Valve/Steam/apps/440/LaunchOptions` — risky, back up first. Steam must be running.
+- "Vanilla launch": stash `custom/` contents into the library dir, launch, restore on exit or on next launch. Grimoire's model — simple and effective.
+
+### 5.4 GameBanana client design
+- One `GameBananaClient` in Rust with: 10 req/s token-bucket (Grimoire's numbers), 429/5xx exponential backoff + `Retry-After`, request coalescing, disk+SQLite cache with TTLs, optional HTTP/SOCKS proxy (Grimoire ships this — useful for regions where gamebanana is blocked), and a descriptive `User-Agent` (`ModFortress/<ver> (+repo url)`).
+- Catalog sync: paginate `Mod/Index?_aFilters[Generic_Game]=297&_sSort=Generic_Newest&_nPerpage=50` (+ `Sound`, `Spray`, `Script` indexes) into SQLite FTS5. 32,765 mods ≈ 656 pages; add sounds ≈ 1,200+ pages. At ~1 req/s that's a ~20–30 min background mirror → must be incremental, resumable, cancellable, and rate-limited well below the limit.
+- Enrichment on demand only: `ProfilePage` for `_aFiles`, `_sMd5Checksum`, `_sAvState`, `_aAnalysisWarnings`, `_aRequirements`, `_bIsNsfw`.
+- NSFW: list views → `_bIsNsfw` else `_bHasContentRatings`; detail → `_bIsNsfw` authoritative. Default: blur.
+- Install pipeline: resolve fileId → `https://gamebanana.com/dl/<fileId>` → download to temp with progress event → verify md5 → sniff archive type (magic bytes, not extension) → extract to staging with zip-slip guard → **detect payload root** (single wrapper dir? find `materials|models|sound|resource|scripts|particles|maps` at some depth) → classify install kind (`vpk` | `loose-tree` | `cfg` | `map` | `hud`) → write manifest → enable per preference.
+- Thumbnails: cache to disk, use `_sFile220`/`_sFile530` for grid/detail, `_sBaseUrl + "/" + _sFileXXX`.
+
+### 5.5 Suggested v1 scope (proposal, needs user sign-off)
+1. Steam/TF2 detection + health check of `custom/`.
+2. GameBanana browse (Mods + Sounds), search, category filter (Chart from §3.4), sort, NSFW blur, mod detail with screenshots + files list + AV warnings.
+3. Install/uninstall with md5 verify and archive-safety guards; enable/disable; drag-reorder → rename `custom/NN_slug`.
+4. Installed list + per-mod file counts + conflict detection with winner/shadowed view.
+5. Profiles (named sets of enabled mods + order), launch Modded / launch Vanilla.
+6. Auto-update check for installed mods (`ProfilePage._tsDateUpdated` vs stored).
+7. One-click `modfortress://` handler + `single-instance`.
+8. No telemetry, MIT, signed Windows builds, `SHA256SUMS`.
+
+Deferred: VPK merge/build, 3D previews, crosshair designer, HUD live editor, Steam login, profile sharing service, mastercomfig integration.
+
+---
+
+## 6. Reusable evidence (commands already run, so they aren't re-run blindly)
+
+```bash
+# game id
+curl 'https://gamebanana.com/apiv11/Util/Game/NameMatch?_sName=Team%20Fortress%202'
+# sections + counts
+curl 'https://gamebanana.com/apiv11/Game/297/CategoryTree'
+# mod category tree (10 roots, full dump in §3.4)
+curl 'https://gamebanana.com/apiv11/Util/ModCategory/NestedStructure?_idGameRow=297'
+# catalog page (works; max perpage 50; sort must be a valid alias)
+curl 'https://gamebanana.com/apiv11/Mod/Index?_aFilters[Generic_Game]=297&_nPage=1&_nPerpage=50&_sSort=Generic_Newest'
+# detail + files (download + md5 + AV warnings + mod-manager integrations)
+curl 'https://gamebanana.com/apiv11/Mod/671637/ProfilePage?_csvProperties=_idRow,_sName,_aFiles,_aCategory,_sVersion,_bIsNsfw,_nDownloadCount'
+# direct file download
+curl -L -o out.zip 'https://gamebanana.com/dl/1918738'
+# search
+curl 'https://gamebanana.com/apiv11/Util/Search/Results?_sSearchString=scout&_idGameRow=297&_sModelName=Mod'
+# TF2 engine search paths (ground truth)
+curl 'https://raw.githubusercontent.com/SteamDatabase/GameTracking-TF2/master/tf/gameinfo.txt'
+```
+Note: in git-bash, `[]` in URLs must stay unquoted-safe → always single-quote the URL. `?` and `[]` are fine inside single quotes.
+
+---
+
+## 7. Risks / things that will bite
+
+1. **Shared rate limit is real** — bans are IP-based and temporary. Mirroring 70k items must be slow, resumable, and off by default until the user opts in.
+2. **Load-order semantics are folklore-derived.** Test the alphabetical/VPK-vs-folder priority ourselves and write down what we measured, not what a tutorial says.
+3. **`sv_pure`** makes many mods "multiplayer-useless in casual", and users won't know why. Label it.
+4. **Symlinks vs TF2** is unproven; don't design the whole storage layer around it before testing.
+5. **Archive payload detection** is heuristic hell (wrapper folders, `.vpk` inside `.zip`, nested `.rar`). Expect to iterate; keep the raw archive so installs are reproducible.
+6. **The §3.8 count discrepancy** — could mean a catalog mirror silently loses mods.
+7. **No official GameBanana ToS read this session.** Before shipping a mirror/cache, read their terms (and their tool/integration wiki) — Grimoire attributes/limits and stays within catalog reads, which is the model to copy.
+8. **Windows signing** — unsigned installers get SmartScreen-blocked; Grimoire uses Azure Trusted Signing. Budget for it.
+
+---
+
+## 8. Open decisions (resolved in the Session 2 update above)
+
+1. **v1 scope** — browse + install first (see Session 2).
+2. **Storage/activation model** — copy into `tf/custom/NN_slug/`; junctions/VPK deferred.
+3. **Catalog strategy** — live API + SQLite cache; offline mirror opt-in later.
+4. **Branding/licensing** — ModFortress, MIT, public repo.
+5. **Extra sources** — GameBanana first; mastercomfig / huds.tf / tf2huds.dev next, behind adapters.
+
+---
+
+## 9. Status
+
+- Research: done for GameBanana API core paths, TF2 filesystem, prior art.
+- Code: **v0.1 exists** — see the Session 2 update at the top for what works, what was verified and what is next.
+- Recommended next action: implement the install pipeline (download → MD5 → safe extract → `tf/custom/NN_slug`
+  + manifest), then enable/disable/order and conflict detection, then the extra sources.

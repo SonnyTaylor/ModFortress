@@ -1,0 +1,176 @@
+export interface CategoryRef {
+  id: number | null;
+  name: string;
+  profileUrl: string | null;
+  iconUrl: string | null;
+}
+
+export interface CategoryNode {
+  id: number;
+  name: string;
+  profileUrl: string | null;
+  iconUrl: string | null;
+  itemCount: number | null;
+  children: CategoryNode[];
+}
+
+export interface SectionInfo {
+  model: string;
+  pluralTitle: string;
+  itemCount: number;
+}
+
+export interface Submitter {
+  id: number | null;
+  name: string;
+  avatarUrl: string | null;
+  profileUrl: string | null;
+}
+
+export interface GameBananaImage {
+  small: string | null;
+  medium: string | null;
+  large: string | null;
+  full: string | null;
+  caption: string | null;
+}
+
+export interface AnalysisWarning {
+  code: string;
+  paths: string[];
+}
+
+export interface ModFile {
+  id: number;
+  fileName: string;
+  size: number | null;
+  dateAdded: number | null;
+  downloadCount: number | null;
+  downloadUrl: string | null;
+  md5: string | null;
+  analysisState: string | null;
+  analysisResult: string | null;
+  analysisVerbose: string | null;
+  avState: string | null;
+  avResult: string | null;
+  isArchived: boolean;
+  hasContents: boolean;
+  warnings: AnalysisWarning[];
+}
+
+export interface Requirement {
+  name: string;
+  url: string | null;
+  importance: number | null;
+  state: string | null;
+}
+
+export interface ModSummary {
+  id: number;
+  section: string;
+  name: string;
+  profileUrl: string;
+  category: CategoryRef | null;
+  rootCategory: CategoryRef | null;
+  thumbnail: GameBananaImage | null;
+  dateAdded: number | null;
+  dateModified: number | null;
+  version: string | null;
+  submitter: Submitter | null;
+  likeCount: number | null;
+  downloadCount: number | null;
+  isNsfw: boolean | null;
+  hasContentRatings: boolean | null;
+  hasFiles: boolean;
+  isObsolete: boolean;
+}
+
+export interface ModDetail {
+  summary: ModSummary;
+  description: string;
+  images: GameBananaImage[];
+  files: ModFile[];
+  archivedFiles: ModFile[];
+  requirements: Requirement[];
+  isNsfw: boolean | null;
+}
+
+export interface BrowsePage {
+  section: string;
+  page: number;
+  perPage: number;
+  total: number;
+  isComplete: boolean;
+  sort: string;
+  categoryId: number | null;
+  records: ModSummary[];
+}
+
+export interface SectionMatchCount {
+  section: string;
+  count: number;
+}
+
+export interface SearchPage {
+  query: string;
+  section: string | null;
+  page: number;
+  total: number;
+  isComplete: boolean;
+  sectionCounts: SectionMatchCount[];
+  records: ModSummary[];
+}
+
+export interface Tf2State {
+  steamFound: boolean;
+  steamPath: string | null;
+  libraries: string[];
+  tf2Path: string | null;
+  customPath: string | null;
+  customEntryCount: number;
+  source: "auto" | "override" | "none";
+  issues: string[];
+}
+
+export interface AppStatus {
+  version: string;
+  dataDir: string;
+  dbPath: string;
+  tf2: Tf2State;
+}
+
+export interface InstalledEntry {
+  name: string;
+  path: string;
+  kind: "folder" | "vpk";
+  sizeBytes: number | null;
+  modified: number | null;
+  managed: boolean;
+}
+
+export interface Settings {
+  tf2Path: string | null;
+  showNsfw: boolean;
+  blurNsfw: boolean;
+  proxy: string | null;
+  defaultSort: string;
+  defaultSection: string;
+}
+
+export type Section = "Mod" | "Sound" | "Spray" | "Script";
+
+export const SECTIONS: { id: Section; label: string }[] = [
+  { id: "Mod", label: "Mods" },
+  { id: "Sound", label: "Sounds" },
+  { id: "Spray", label: "Sprays" },
+  { id: "Script", label: "Scripts" },
+];
+
+export const SORTS: { id: string; label: string }[] = [
+  { id: "Generic_MostLiked", label: "Most liked" },
+  { id: "Generic_MostDownloaded", label: "Most downloaded" },
+  { id: "Generic_Newest", label: "Newest" },
+  { id: "Generic_LatestUpdated", label: "Recently updated" },
+  { id: "Generic_MostViewed", label: "Most viewed" },
+  { id: "Generic_MostCommented", label: "Most discussed" },
+];

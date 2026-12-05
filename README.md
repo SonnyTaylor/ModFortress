@@ -1,0 +1,139 @@
+# ModFortress
+
+A modern mod manager for **Team Fortress 2** — browse GameBanana, install into `tf/custom`, and keep your
+loadout of mods organised. Built with Tauri 2 (Rust) and React.
+
+> **Status: v0.1, early.** Browsing, search, mod details, Steam/TF2 detection and a `tf/custom` scanner work
+> end-to-end against the live GameBanana API. The install/enable/conflict pipeline is next.
+
+![Browse](docs/screenshots/browse.jpg)
+
+## What works today
+
+- **Steam & TF2 detection** — Windows registry `SteamPath`, `steamapps/libraryfolders.vdf` (all libraries),
+  validation via `tf/gameinfo.txt`, plus a manual override path in Settings.
+- **GameBanana catalogue** — Mods, Sounds, Sprays and Scripts for TF2 (game id `297`), the full nested category
+  tree (with class icons for Skins), six sort orders (defaults to **Most liked**) and infinite scrolling.
+- **Search** — debounced (500 ms), scoped per section, with GameBanana's per-section match counts.
+- **Mod details** — screenshot gallery, plain-text description, file list with size, MD5, AV verdict,
+  archive-analysis warnings (`contains_exe`), requirements, and direct download links.
+- **NSFW handling** — hidden or blurred per Settings; list views fall back to `_bHasContentRatings`.
+- **`tf/custom` scanner** — lists installed folders and `.vpk` files with sizes; `workshop/` is ignored.
+- **Local caching** — SQLite (WAL) response cache with TTLs (5 min listings, 1 h details, 24 h categories).
+
+![Mod details](docs/screenshots/detail.jpg)
+
+## Not built yet
+
+Install/uninstall, enable/disable, drag ordering, conflict detection, profiles, modded/vanilla launch,
+`modfortress://` one-click installs, the offline catalogue mirror, VPK merge. See [Roadmap](#roadmap).
+
+## Stack
+
+| Layer | Choice |
+| --- | --- |
+| Shell | Tauri 2 (WebView2 on Windows) |
+| Backend | Rust — `reqwest` (rustls), `rusqlite` (bundled SQLite), `serde`, `thiserror` |
+| Frontend | React 19 + TypeScript + Vite 7 + Tailwind CSS 4 |
+| Data | Live GameBanana API + SQLite cache; catalogue-mirror tables already migrated |
+
+All HTTP and filesystem work happens in Rust. The webview never talks to `gamebanana.com` directly — one rate
+limiter (10 req/s, burst 20), one retry policy, one cache, and no CORS games.
+
+### Layout
+
+```
+src/                 React UI (Browse, CategoryRail, ModCard, ModDetailPanel, Installed, Settings)
+src/lib/             typed invoke wrapper + GameBanana response types
+src-tauri/src/
+  commands.rs        the entire IPC surface
+  gamebanana.rs      rate-limited client, URL builders, retries
+  models.rs          underscore-JSON -> typed models
+  db.rs              SQLite cache + catalogue schema
+  steam.rs           Steam detection, VDF parsing, tf/custom scan
+  settings.rs        JSON settings in the app data dir
+scripts/             icon generation, DevTools-protocol driver for UI verification
+```
+
+## Development
+
+Requires Node 20+, pnpm, Rust 1.92+ (Tauri 2.13), and WebView2 on Windows.
+
+```bash
+pnpm install
+pnpm tauri dev          # app + Vite HMR
+pnpm check              # tsc --noEmit
+pnpm build              # production frontend bundle
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml -- --ignored   # live GameBanana test
+pnpm tauri build        # MSI + NSIS installers
+```
+
+### UI verification without a browser
+
+`scripts/cdp.mjs` drives the running app through WebView2's DevTools protocol:
+
+```bash
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
+pnpm tauri dev
+node scripts/cdp.mjs wait
+node scripts/cdp.mjs shot out.png
+node scripts/cdp.mjs eval "document.title"
+node scripts/cdp.mjs console 3000
+```
+
+## GameBanana API notes
+
+Verified live against game id **297** (Team Fortress 2):
+
+- Listing: `GET /apiv11/{Mod|Sound|Spray|Script}/Index?_aFilters[Generic_Game]=297&_nPage&_nPerpage=50&_sSort`.
+  `_nPerpage` above 50 is rejected.
+- Search: `GET /apiv11/Util/Search/Results?_sSearchString=&_idGameRow=297&_sModelName=Mod`; page size is
+  forced to 15 and the reported total caps at ~1000 for broad queries.
+- Sorts that exist: `Generic_Newest`, `Generic_LatestUpdated`, `Generic_MostDownloaded`, `Generic_MostLiked`,
+  `Generic_MostViewed`, `Generic_MostCommented`.
+- Detail: `GET /apiv11/{Model}/{id}?_csvProperties=...`. The property list is section-specific —
+  `_sVersion` is rejected for Sounds, and `_aArchivedFiles`/`_bHasFiles` are rejected on Mod detail too.
+- List rows use `_tsDateModified` and omit `_bIsNsfw`; use `_bHasContentRatings` as the list-time proxy.
+- Errors sometimes arrive as a 200 body containing `_sErrorCode`, or as a 0-byte body — both are handled.
+- `CategoryTree` item counts include trashed/withheld submissions; trust `Mod/Index` totals for pagination.
+  The ten TF2 mod root categories sum to exactly the `Mod/Index` total (32,765 at time of writing).
+
+## Roadmap
+
+**v0.2 — install pipeline.** Download with progress → MD5 verify → archive sniff (zip/7z/rar) → zip-slip guarding
+→ payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → uninstall/reinstall.
+
+**v0.3 — managing state.** Enable/disable, drag order (reserved `00_`, `10_`, `20_` prefixes), conflict index and
+"shadowed by" view, profiles, modded/vanilla launch, `modfortress://Mod,<id>,<fileId>` deep links
+(plus single-instance).
+
+**v0.4 — sources beyond GameBanana.**
+
+- **mastercomfig** — install the base config pack plus optional add-ons (the `mastercomfig/` GitHub org).
+- **huds.tf** / **tf2huds.dev** — HUD catalogues with their own download APIs.
+- A per-source adapter trait keeps ordering, manifests and conflict detection shared across sources.
+
+**Later.** Offline catalogue mirror (schema is already in SQLite, with FTS5), VPK merge/build, update checks,
+profile sharing, Steam sign-in.
+
+## Decisions taken in this milestone
+
+The original research (see [handoff.md](handoff.md)) left five open questions. Defaults chosen:
+
+1. **Scope** — browse-and-install-first, with HUD/config treated as first-class content types through the same
+   pipeline rather than a separate mode.
+2. **Storage model** — copy extracted payloads into `tf/custom/NN_slug/` (robust, no preloader, survives updates).
+   Junctions and generated VPKs stay deferred until measured against TF2's search-path walker.
+3. **Catalogue** — live API + SQLite cache for v1; the offline mirror is opt-in and comes after install.
+4. **Branding** — ModFortress, MIT, public repo, `SHA256SUMS` + signed Windows builds when there is a release.
+5. **Extra sources** — GameBanana first; mastercomfig / huds.tf / tf2huds.dev behind source adapters later.
+
+## Attribution & licence
+
+Code is MIT. Team Fortress 2, its logo, class emblems and the TF2 Build font are property of Valve;
+they are used here in an unofficial, non-commercial fan project and are not covered by the MIT licence.
+Mod descriptions, screenshots and downloads belong to their GameBanana authors.
+
+Not affiliated with or endorsed by Valve. No telemetry: the app only talks to `gamebanana.com`
+(catalogue, details, downloads) and the local Steam install.

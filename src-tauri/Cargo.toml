@@ -1,0 +1,32 @@
+[package]
+name = "modfortress"
+version = "0.1.0"
+description = "ModFortress - a modern mod manager for Team Fortress 2"
+authors = ["ModFortress contributors"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "modfortress_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[features]
+# This feature is used for production builds where `devUrl` would otherwise
+# be used to serve the frontend.
+custom-protocol = ["tauri/custom-protocol"]

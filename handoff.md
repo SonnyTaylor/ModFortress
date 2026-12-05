@@ -33,6 +33,8 @@ section first, then §2–§7 for the research.
   (`catalog_items`, FTS5, `sync_state`) already migrated for the future mirror.
 - **Theming** — TF2 Build font (provided by the user), warm charcoal palette, RED/gold/BLU top stripe,
   class emblems in the category rail.
+- **Repo** — initialised with a first commit; `README.md` documents stack, decisions and the roadmap;
+  `LICENSE` is MIT with a note that Valve assets are excluded.
 
 ### Verified API facts that amend §3
 

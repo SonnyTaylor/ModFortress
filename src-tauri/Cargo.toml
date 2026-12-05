@@ -1,6 +1,6 @@
 [package]
 name = "modfortress"
-version = "0.1.0"
+version = "0.3.0"
 description = "ModFortress - a modern mod manager for Team Fortress 2"
 authors = ["ModFortress contributors"]
 edition = "2021"

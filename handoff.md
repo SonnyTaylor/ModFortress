@@ -11,6 +11,10 @@
 reference for *why*, but several of its open questions and a few of its API claims are now settled. Read this
 section first, then §2–§7 for the research.
 
+**Current release: v0.3 (management core).** Commits: `adc3332` install pipeline · `08c56e9` ordering +
+conflicts · `e1a275d` profiles · `d97fd3f` launch modes. The detailed plan lives in
+[`docs/ROADMAP.md`](docs/ROADMAP.md); the user-facing summary is [`README.md`](README.md).
+
 ### What is built
 
 - **Stack as shipped:** Tauri 2.13 (Rust 1.100), React 19, TypeScript 5.9, Vite 7, Tailwind CSS 4,
@@ -41,16 +45,14 @@ section first, then §2–§7 for the research.
   `conflictCount`; `mod_conflicts` returns overlapping files with the winning mod (lowest order prefix). The
   Installed view shows overlap badges and an expandable conflicts panel. Convention documented in the UI:
   `tf/custom` mounts alphabetically, earlier folders win — still worth verifying in-engine.
-- **Verified** against a throwaway TF2-shaped directory with two mods sharing `materials/.../skin.vmt`:
-  conflicts detected (winner = 10_alpha), drag reorder swapped the folders to `10_alpha`/`20_beta` and the
-  winner flipped accordingly.
 - **Profiles** — `profiles.json` in the app data dir stores named snapshots: entries keyed by
   `gamebanana:<modId>` (or `folder:<base>` for unmanaged mods) with enabled state and order. Applying a profile
   enables exactly its mods, disables everything else (moves to the stash) and restores order via the same rename
-  helper as drag-reorder. UI: Profiles page with save/apply/delete; **Play** in the top bar launches
-  `steam://rungameid/440`.
-- **Verified** profiles against a throwaway TF2 tree with three mods: saved a profile, disabled two, applied it
-  (both re-enabled, prefixes back to 10/20/30) and an extra fourth mod was disabled by the apply.
+  helper as drag-reorder. UI: Profiles page with save/apply/delete.
+- **Launch modes** — top-bar **Play** opens `steam://rungameid/440` via the `open` crate; **Vanilla** stashes
+  every enabled mod into the stash, writes `vanilla_stash.json` (the exact folder list), then launches. A banner
+  shows "N mods stashed — Restore mods" until `restore_vanilla` puts back exactly those folders. Restore is
+  manual on purpose: auto-restoring on game-start needs process polling and crash handling, which is a follow-up.
 - **Launch modes** — top-bar **Play** opens `steam://rungameid/440`; **Vanilla** stashes every enabled mod into
   the stash, writes `vanilla_stash.json` (the exact folder list), then launches. A banner shows
   "N mods stashed — Restore mods" until `restore_vanilla` puts back exactly those folders. Restore is manual on
@@ -69,8 +71,8 @@ section first, then §2–§7 for the research.
   (`catalog_items`, FTS5, `sync_state`) already migrated for the future mirror.
 - **Theming** — TF2 Build font (provided by the user), warm charcoal palette, RED/gold/BLU top stripe,
   class emblems in the category rail.
-- **Repo** — initialised with a first commit; `README.md` documents stack, decisions and the roadmap;
-  `LICENSE` is MIT with a note that Valve assets are excluded.
+- **Repo** — git history clean; `README.md` is the user-facing overview, `docs/ROADMAP.md` the milestone plan,
+  this file the deep research + session log. `LICENSE` is MIT with a note that Valve assets are excluded.
 
 ### Verified API facts that amend §3
 
@@ -116,22 +118,34 @@ section first, then §2–§7 for the research.
 
 ### Verification done
 
-- `cargo test`: 30 unit tests (url building, VDF, HTML→text, model parsing, cache TTLs, Steam path validation,
-  archive path sanitisation, payload detection, order prefixes).
-- `cargo test -- --ignored`: one live test hitting browse, search, detail and category tree for real.
+- `cargo test`: **33 unit tests** — URL building, VDF parsing, HTML→text, model parsing, cache TTLs, Steam path
+  validation, archive path sanitisation (traversal/absolute/drive letters), payload-root detection, order
+  prefixes, VPK tree parsing, and the conflict index.
+- `cargo test -- --ignored`: one live test hitting browse, search, detail and category tree against GameBanana.
 - `pnpm check` + `pnpm build` clean; `pnpm tauri build --no-bundle` (release) exercised.
-- App launched and driven through the DevTools protocol: browse, category filter, class icons, search,
-  detail panel, settings, installed view. Screenshots in `docs/screenshots/`.
-- Install pipeline exercised end-to-end against a **throwaway TF2-shaped directory** (path override), never the
-  real game folder: a 20.7 MB 7z HUD and a zip mod both installed with manifests and correct engine trees;
-  disable moved the mod to the stash, enable restored it, two-step delete removed it.
+- App driven through the DevTools protocol: browse, category filter, class icons, search, detail panel, settings,
+  installed view, conflicts panel, profiles, vanilla banner. Screenshots in `docs/screenshots/`.
+- **Install pipeline** exercised against a throwaway TF2-shaped directory (path override), never the real game
+  folder: a 20.7 MB 7z HUD and a zip mod both installed with manifests and correct engine trees; disable moved the
+  mod to the stash, enable restored it, two-step delete removed it.
+- **Ordering + conflicts** exercised with two mods sharing `materials/.../skin.vmt`: conflicts detected
+  (winner = `10_alpha`), a drag reorder swapped the folders and the winner flipped; bad-path sanitisation is
+  unit-tested.
+- **Profiles** exercised with three mods: saved a profile, disabled two, applied it (both re-enabled, prefixes
+  back to 10/20/30) and an extra fourth mod was disabled by the apply.
+- **Launch modes**: the Steam launch call was deliberately **not** fired during testing (would start the user's
+  game); stash/restore/status were verified with a synthetic `vanilla_stash.json` marker and the restore banner.
+- Docs: `README.md` (user-facing) and `docs/ROADMAP.md` (milestones + acceptance criteria) kept current.
 
 ### Next actions
 
-1. `modfortress://Mod,<id>,<fileId>` deep links + single-instance (and the GameBanana 1-click listing).
-2. Auto-restore for vanilla launch (poll for `hl2.exe`/`tf_win64.exe`, restore once booted, crash-safe marker).
-3. RAR support, update checks against `_tsDateUpdated`.
-4. Then sources: mastercomfig, huds.tf, tf2huds.dev.
+1. **v0.4 — one-click & deep links**: `modfortress://Mod,<id>,<fileId>`, single-instance forwarding, a
+   confirmation sheet before install, and archive drag-drop onto the window.
+2. **Auto-restore for vanilla** (poll for `hl2.exe`/`tf_win64.exe`, restore once booted, crash-safe marker).
+3. **RAR support** and **update checks** against `_tsDateUpdated`.
+4. **v0.5 — sources**: mastercomfig, huds.tf, tf2huds.dev behind a source adapter.
+
+See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the full detail and risks.
 
 ---
 
@@ -408,17 +422,21 @@ Consequences:
 - Install pipeline: resolve fileId → `https://gamebanana.com/dl/<fileId>` → download to temp with progress event → verify md5 → sniff archive type (magic bytes, not extension) → extract to staging with zip-slip guard → **detect payload root** (single wrapper dir? find `materials|models|sound|resource|scripts|particles|maps` at some depth) → classify install kind (`vpk` | `loose-tree` | `cfg` | `map` | `hud`) → write manifest → enable per preference.
 - Thumbnails: cache to disk, use `_sFile220`/`_sFile530` for grid/detail, `_sBaseUrl + "/" + _sFileXXX`.
 
-### 5.5 Suggested v1 scope (proposal, needs user sign-off)
-1. Steam/TF2 detection + health check of `custom/`.
-2. GameBanana browse (Mods + Sounds), search, category filter (Chart from §3.4), sort, NSFW blur, mod detail with screenshots + files list + AV warnings.
-3. Install/uninstall with md5 verify and archive-safety guards; enable/disable; drag-reorder → rename `custom/NN_slug`.
-4. Installed list + per-mod file counts + conflict detection with winner/shadowed view.
-5. Profiles (named sets of enabled mods + order), launch Modded / launch Vanilla.
-6. Auto-update check for installed mods (`ProfilePage._tsDateUpdated` vs stored).
-7. One-click `modfortress://` handler + `single-instance`.
-8. No telemetry, MIT, signed Windows builds, `SHA256SUMS`.
+### 5.5 Suggested v1 scope (historical — status as of v0.3)
 
-Deferred: VPK merge/build, 3D previews, crosshair designer, HUD live editor, Steam login, profile sharing service, mastercomfig integration.
+1. ✅ Steam/TF2 detection + health check of `custom/`.
+2. ✅ GameBanana browse (Mods + Sounds), search, category filter (Chart from §3.4), sort, NSFW blur, mod detail
+   with screenshots + files list + AV warnings.
+3. ✅ Install/uninstall with md5 verify and archive-safety guards; enable/disable; drag-reorder → rename
+   `custom/NN_slug`. RAR still pending (zip/7z/VPK done).
+4. ✅ Installed list + conflict detection with winner view (per-mod file counts feed the badges).
+5. ✅ Profiles (named sets of enabled mods + order), launch Modded / launch Vanilla (restore is manual).
+6. ⬜ Auto-update check for installed mods (`_tsDateUpdated` vs stored) — v0.6.
+7. ⬜ One-click `modfortress://` handler + `single-instance` — v0.4.
+8. ⬜ No telemetry ✅ / MIT ✅ / signed Windows builds + `SHA256SUMS` — planned with the updater.
+
+Deferred: VPK merge/build, 3D previews, crosshair designer, HUD live editor, Steam login, profile sharing
+service, mastercomfig integration.
 
 ---
 
@@ -472,6 +490,9 @@ Note: in git-bash, `[]` in URLs must stay unquoted-safe → always single-quote 
 ## 9. Status
 
 - Research: done for GameBanana API core paths, TF2 filesystem, prior art.
-- Code: **v0.1 exists** — see the Session 2 update at the top for what works, what was verified and what is next.
-- Recommended next action: implement the install pipeline (download → MD5 → safe extract → `tf/custom/NN_slug`
-  + manifest), then enable/disable/order and conflict detection, then the extra sources.
+- Code: **v0.3 exists** — browsing, Locker, install pipeline, enable/disable, load ordering, conflict index,
+  profiles and modded/vanilla launch. See the Session 2 update at the top for detail, verification and commits.
+- Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) (v0.4 one-click/deep links is next; then sources, offline
+  catalogue + updates, toolkit).
+- Recommended next action: register `modfortress://` with the deep-link + single-instance plugins, add the
+  confirmation sheet, and support dragging archives onto the window.

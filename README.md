@@ -3,8 +3,9 @@
 A modern mod manager for **Team Fortress 2** — browse GameBanana, install into `tf/custom`, and keep your
 loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
-> **Status: v0.2.** Browse/search, the Locker, and a working install pipeline — download, checksum, extraction,
-> manifest, enable/disable and uninstall. Load ordering, conflict detection and launch profiles are next.
+> **Status: v0.3 — management core complete.** Browse/search, the Locker, and the full mod lifecycle:
+> install, enable/disable, load ordering, conflict detection, profiles, and modded/vanilla launch.
+> 33 Rust unit tests plus one live GameBanana integration test.
 
 ![Browse](docs/screenshots/browse.jpg)
 
@@ -56,8 +57,11 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ## Not built yet
 
-`modfortress://` one-click installs, RAR archives, update checks, the offline catalogue mirror, VPK merge.
-See [Roadmap](#roadmap).
+`modfortress://` one-click installs + single-instance, RAR archives, update checks, the offline catalogue
+mirror, VPK pack/merge, auto-restore for vanilla launches, and the extra sources (mastercomfig, huds.tf,
+tf2huds.dev).
+
+The detailed milestone plan lives in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Stack
 
@@ -74,15 +78,17 @@ limiter (10 req/s, burst 20), one retry policy, one cache, and no CORS games.
 ### Layout
 
 ```
-src/                 React UI (Browse, CategoryRail, ModCard, ModDetailPanel, Installed, Settings)
-src/lib/             typed invoke wrapper + GameBanana response types
+src/                 React UI (Browse, Locker, Installed, Profiles, Settings)
+src/lib/             typed invoke wrapper, GameBanana types, install store
 src-tauri/src/
   commands.rs        the entire IPC surface
-  install.rs         download, checksum, archive extraction, payload detection, manifests
+  install.rs         download, checksum, archive extraction, payload detection, manifests, ordering
+  profiles.rs        named mod snapshots (save/apply)
+  vpk.rs             VPK directory-tree reader (used for conflict detection)
   gamebanana.rs      rate-limited client, URL builders, retries
   models.rs          underscore-JSON -> typed models
-  db.rs              SQLite cache + catalogue schema
-  steam.rs           Steam detection, VDF parsing, tf/custom scan
+  db.rs              SQLite cache, catalogue schema, per-mod file index
+  steam.rs           Steam detection, VDF parsing, tf/custom scan, class attribution
   settings.rs        JSON settings in the app data dir
 scripts/             icon generation, DevTools-protocol driver for UI verification
 ```
@@ -114,6 +120,16 @@ node scripts/cdp.mjs eval "document.title"
 node scripts/cdp.mjs console 3000
 ```
 
+### Testing destructive flows safely
+
+Every install/disable/reorder/profile/launch path can be exercised without touching the real game folder:
+
+1. Create a directory with `tf/gameinfo.txt` and an empty `tf/custom/`.
+2. Point **Settings → TF2 path** at it (the override wins over auto-detection).
+3. Install/modify/reorder/launch-vanilla freely; delete the directory and clear the override afterwards.
+
+The app stores its stash and vanilla marker under `%APPDATA%/com.modfortress.desktop/`, so cleanup is local.
+
 ## GameBanana API notes
 
 Verified live against game id **297** (Team Fortress 2):
@@ -130,24 +146,25 @@ Verified live against game id **297** (Team Fortress 2):
 - Errors sometimes arrive as a 200 body containing `_sErrorCode`, or as a 0-byte body — both are handled.
 - `CategoryTree` item counts include trashed/withheld submissions; trust `Mod/Index` totals for pagination.
   The ten TF2 mod root categories sum to exactly the `Mod/Index` total (32,765 at time of writing).
+- Downloads: each `_aFiles[]` entry has `_sDownloadUrl` (`https://gamebanana.com/dl/<fileId>`), `_sMd5Checksum`,
+  `_sAvResult` and optional `_aAnalysisWarnings`; installs verify the MD5 before extracting.
+- One-click: files advertise `_aModManagerIntegrations` using `<scheme>://<Model>,<modId>,<fileId>`.
+  ModFortress does not register `modfortress://` yet — that is v0.4.
 
 ## Roadmap
 
-**v0.2 — install pipeline (done).** Download with progress → MD5 verify → archive sniff (zip/7z/VPK) → zip-slip
-guarding → payload-root detection → copy into `tf/custom/NN_slug/` with a `manifest.json` → enable/disable
-(stash) → uninstall.
+Full detail, acceptance criteria and risks: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
-**v0.3 — managing state (done).** Drag ordering, conflict index, profiles, modded/vanilla launch.
-**Next:** `modfortress://Mod,<id>,<fileId>` deep links + single-instance.
-
-**v0.4 — sources beyond GameBanana.**
-
-- **mastercomfig** — install the base config pack plus optional add-ons (the `mastercomfig/` GitHub org).
-- **huds.tf** / **tf2huds.dev** — HUD catalogues with their own download APIs.
-- A per-source adapter trait keeps ordering, manifests and conflict detection shared across sources.
-
-**Later.** Offline catalogue mirror (schema is already in SQLite, with FTS5), VPK merge/build, RAR support,
-update checks, profile sharing, Steam sign-in.
+| Milestone | Theme | Status |
+| --- | --- | --- |
+| v0.1 | Catalogue, Locker, detection, cache | ✅ shipped |
+| v0.2 | Install pipeline, enable/disable, uninstall | ✅ shipped |
+| v0.3 | Load order, conflicts, profiles, launch modes | ✅ shipped |
+| v0.4 | One-click `modfortress://` links, single-instance, archive drag-drop | next |
+| v0.5 | mastercomfig, huds.tf, tf2huds.dev sources | planned |
+| v0.6 | Offline FTS catalogue, update checks | planned |
+| v0.7 | VPK pack/merge, RAR, config/HUD/crosshair tools | planned |
+| Ongoing | Auto-restore vanilla, updater, signing, CI, cross-platform | planned |
 
 ## Decisions taken in this milestone
 
@@ -160,6 +177,8 @@ The original research (see [handoff.md](handoff.md)) left five open questions. D
 3. **Catalogue** — live API + SQLite cache for v1; the offline mirror is opt-in and comes after install.
 4. **Branding** — ModFortress, MIT, public repo, `SHA256SUMS` + signed Windows builds when there is a release.
 5. **Extra sources** — GameBanana first; mastercomfig / huds.tf / tf2huds.dev behind source adapters later.
+6. **Ordering** — encoded in the folder prefix (`10_`, `20_`, …). The community convention that earlier names
+   win (and that a VPK beats a loose folder) is labelled as convention in the UI until measured in-engine.
 
 ## Attribution & licence
 

@@ -131,6 +131,19 @@ export default function Installed({
                     {entry.kind === "vpk" ? "VPK archive" : "Folder"} · {formatBytes(entry.sizeBytes)} ·{" "}
                     {relativeTime(entry.modified)}
                   </p>
+                  {entry.classes.length > 0 && (
+                    <div className="mt-1 flex items-center gap-0.5">
+                      {entry.classes.map((classKey) => (
+                        <img
+                          key={classKey}
+                          src={`/icons/${classKey}.png`}
+                          alt={classKey}
+                          title={classKey}
+                          className="h-4 w-4 rounded-[3px] object-cover ring-1 ring-black/50"
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"

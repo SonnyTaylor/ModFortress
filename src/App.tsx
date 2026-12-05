@@ -4,6 +4,7 @@ import { api } from "./lib/api";
 import type { AppStatus, Settings } from "./lib/types";
 import Browse from "./components/Browse";
 import Installed from "./components/Installed";
+import Locker from "./components/Locker";
 import SettingsView from "./components/SettingsView";
 import Sidebar, { type Route } from "./components/Sidebar";
 import Topbar from "./components/Topbar";
@@ -110,6 +111,7 @@ export default function App() {
             {route === "browse" && (
               <Browse settings={settings} query={debouncedQuery} refreshToken={refreshToken} />
             )}
+            {route === "locker" && <Locker settings={settings} />}
             {route === "installed" && (
               <Installed
                 tf2={status.tf2}

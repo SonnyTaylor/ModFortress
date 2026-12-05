@@ -1,8 +1,10 @@
 //! Steam / Team Fortress 2 detection and scanning of `tf/custom`.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use std::{collections::BTreeSet, fs::File};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +12,25 @@ use crate::vdf;
 
 pub const TF2_APP_ID: u32 = 440;
 const TF2_FOLDER_NAME: &str = "Team Fortress 2";
+
+/// Class tokens used to attribute installed content to a class.
+const CLASS_NAMES: [&str; 9] = [
+    "scout", "soldier", "pyro", "demoman", "heavy", "engineer", "medic", "sniper", "spy",
+];
+
+const CLASS_TOKENS: [(&str, &str); 11] = [
+    ("scout", "scout"),
+    ("soldier", "soldier"),
+    ("pyro", "pyro"),
+    ("demoman", "demoman"),
+    ("demo", "demoman"),
+    ("heavy", "heavy"),
+    ("engineer", "engineer"),
+    ("engie", "engineer"),
+    ("medic", "medic"),
+    ("sniper", "sniper"),
+    ("spy", "spy"),
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +41,8 @@ pub struct InstalledEntry {
     pub size_bytes: Option<u64>,
     pub modified: Option<i64>,
     pub managed: bool,
+    /// Best-effort class attribution (folder/file names + `models/player/<class>` paths).
+    pub classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +286,7 @@ pub fn scan_custom(custom: &Path) -> Result<Vec<InstalledEntry>, std::io::Error>
         if metadata.is_dir() {
             entries.push(InstalledEntry {
                 managed: path.join("manifest.json").exists(),
+                classes: detect_classes(&path, &name, "folder"),
                 name,
                 path: path_string(&path),
                 kind: "folder".to_string(),
@@ -277,6 +301,7 @@ pub fn scan_custom(custom: &Path) -> Result<Vec<InstalledEntry>, std::io::Error>
         {
             entries.push(InstalledEntry {
                 managed: false,
+                classes: detect_classes(&path, &name, "vpk"),
                 name,
                 path: path_string(&path),
                 kind: "vpk".to_string(),
@@ -312,6 +337,89 @@ fn dir_size(path: &Path, depth: u32) -> u64 {
         .sum()
 }
 
+/// Best-effort class attribution for an installed mod.
+///
+/// Looks at the entry name first (cheap), then for folders walks a bounded
+/// number of files looking for `models/player/<class>` style paths, and for
+/// VPKs scans the first few MB — the VPK tree lives right after the header, so
+/// the class paths are almost certainly in that window.
+fn detect_classes(path: &Path, name: &str, kind: &str) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    let lower_name = name.to_ascii_lowercase();
+    for (token, class) in CLASS_TOKENS {
+        if lower_name.contains(token) {
+            found.insert(class.to_string());
+        }
+    }
+
+    match kind {
+        "folder" => {
+            let mut budget = 2_000usize;
+            scan_folder_classes(path, &mut found, &mut budget);
+        }
+        "vpk" => scan_vpk_classes(path, &mut found),
+        _ => {}
+    }
+
+    found.into_iter().collect()
+}
+
+fn scan_folder_classes(root: &Path, found: &mut BTreeSet<String>, budget: &mut usize) {
+    if *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+
+        let path = entry.path();
+        let normalized = format!(
+            "/{}/",
+            path.to_string_lossy().replace('\\', "/").to_ascii_lowercase()
+        );
+        for class in CLASS_NAMES {
+            if normalized.contains(&format!("/player/{class}"))
+                || normalized.contains(&format!("/player/{class}."))
+            {
+                found.insert(class.to_string());
+            }
+        }
+
+        if path.is_dir() {
+            scan_folder_classes(&path, found, budget);
+        }
+    }
+}
+
+fn scan_vpk_classes(path: &Path, found: &mut BTreeSet<String>) {
+    const VPK_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+
+    let Ok(mut file) = File::open(path) else {
+        return;
+    };
+    let mut buffer = vec![0u8; VPK_SCAN_BYTES as usize];
+    let Ok(read) = file.read(&mut buffer) else {
+        return;
+    };
+    let bytes = &buffer[..read];
+
+    for class in CLASS_NAMES {
+        let needle = format!("player/{class}");
+        if bytes
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+        {
+            found.insert(class.to_string());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +447,27 @@ mod tests {
     #[test]
     fn rejects_non_tf2_paths() {
         assert!(normalize_game_root("C:/definitely/not/here").is_none());
+    }
+
+    #[test]
+    fn attributes_classes_from_entry_name() {
+        let classes = detect_classes(Path::new("C:/nope"), "Femscout Renovation", "folder");
+        assert_eq!(classes, vec!["scout"]);
+
+        let classes = detect_classes(Path::new("C:/nope"), "demo & spy pack", "vpk");
+        assert_eq!(classes, vec!["demoman", "spy"]);
+    }
+
+    #[test]
+    fn attributes_classes_from_model_paths() {
+        let root = std::env::temp_dir().join(format!("mf-classes-{}", std::process::id()));
+        let player = root.join("models").join("player");
+        std::fs::create_dir_all(&player).unwrap();
+        std::fs::write(player.join("soldier.mdl"), b"x").unwrap();
+
+        let classes = detect_classes(&root, "some unnamed folder", "folder");
+        assert_eq!(classes, vec!["soldier"]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

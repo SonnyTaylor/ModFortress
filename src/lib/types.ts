@@ -146,6 +146,8 @@ export interface InstalledEntry {
   sizeBytes: number | null;
   modified: number | null;
   managed: boolean;
+  /** Best-effort class attribution produced by the Rust scanner. */
+  classes: string[];
 }
 
 export interface Settings {

@@ -28,7 +28,13 @@ section first, then §2–§7 for the research.
   MD5 / AV verdict / `_aAnalysisWarnings`, requirements with importance labels, direct download links.
 - **NSFW** — hidden or blurred per settings; `_bHasContentRatings` fallback in lists.
 - **Installed scanner** — `tf/custom` folders + `.vpk` files, sizes, "managed" detection via `manifest.json`,
-  `workshop/` excluded.
+  `workshop/` excluded. Each entry also gets best-effort **class attribution**: tokens in the entry name, plus
+  `models/player/<class>` paths found by walking folders (bounded) or scanning the first 4 MB of a VPK (the VPK
+  tree sits right after the header). Verified end-to-end against a throwaway TF2-shaped directory.
+- **Locker** — Grimoire-style: a grid of the nine classes + All Class with portraits, favourite stars and
+  installed/skin counts; a per-class page with an **Installed** tab (attributed `tf/custom` entries + details +
+  reveal-in-Explorer) and a **Browse skins** tab (class category from the GameBanana tree, big 2D preview with
+  gallery, NSFW click-to-reveal, downloads). Empty installed tab offers "Browse more skins".
 - **SQLite cache** — TTLs: listings/search 5 min, detail 1 h, category trees 24 h; catalogue-mirror tables
   (`catalog_items`, FTS5, `sync_state`) already migrated for the future mirror.
 - **Theming** — TF2 Build font (provided by the user), warm charcoal palette, RED/gold/BLU top stripe,
@@ -89,7 +95,8 @@ section first, then §2–§7 for the research.
 ### Next actions
 
 1. **Install pipeline** — download → MD5 verify → archive sniff → zip-slip guard → payload-root detection →
-   `tf/custom/NN_slug/` + `manifest.json`; progress events to the UI.
+   `tf/custom/NN_slug/` + `manifest.json`; progress events to the UI. This also upgrades the Locker: installed
+   entries will carry real thumbnails/metadata from the manifest instead of the attribution heuristic alone.
 2. Enable/disable + drag order + conflict index ("A shadows B").
 3. Profiles, modded/vanilla launch, `modfortress://` deep links + single-instance.
 4. Then sources: mastercomfig, huds.tf, tf2huds.dev.

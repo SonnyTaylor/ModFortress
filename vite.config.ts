@@ -11,7 +11,9 @@ export default defineConfig({
     strictPort: true,
     host: "127.0.0.1",
     watch: {
-      ignored: ["**/src-tauri/**"],
+      // Ignore rust sources, and the temp dirs editors create for atomic writes
+      // (watching those throws EBUSY on Windows and kills the dev server).
+      ignored: ["**/src-tauri/**", "**/.*.tmpdir/**", "**/*.tmp", "**/*.swp"],
     },
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],

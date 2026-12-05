@@ -17,11 +17,17 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 - **Search** — debounced (500 ms), scoped per section, with GameBanana's per-section match counts.
 - **Mod details** — screenshot gallery, plain-text description, file list with size, MD5, AV verdict,
   archive-analysis warnings (`contains_exe`), requirements, and direct download links.
+- **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
+  stars and live counts, then a per-class page with an **Installed** tab (mods found in `tf/custom`, attributed
+  to classes by name and by `models/player/<class>` paths inside folders and VPK trees) and a **Browse skins**
+  tab with a big 2D preview stage, gallery, captions, stats and download/open actions.
 - **NSFW handling** — hidden or blurred per Settings; list views fall back to `_bHasContentRatings`.
 - **`tf/custom` scanner** — lists installed folders and `.vpk` files with sizes; `workshop/` is ignored.
 - **Local caching** — SQLite (WAL) response cache with TTLs (5 min listings, 1 h details, 24 h categories).
 
 ![Mod details](docs/screenshots/detail.jpg)
+
+![Locker](docs/screenshots/locker.jpg)
 
 ## Not built yet
 

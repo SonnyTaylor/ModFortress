@@ -101,3 +101,11 @@ export function ShieldIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function ShirtIcon({ className }: IconProps) {
+  return (
+    <svg className={className ?? base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+      <path d="m8.5 4-4.8 2.6L2 11l3 1.6V20h14v-7.4L22 11l-1.7-4.4L15.5 4a3.5 3.5 0 0 1-7 0Z" />
+    </svg>
+  );
+}

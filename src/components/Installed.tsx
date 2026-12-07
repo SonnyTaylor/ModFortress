@@ -4,9 +4,10 @@ import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 
 import { api } from "../lib/api";
 import { cn, formatBytes, relativeTime } from "../lib/format";
-import type { ConflictReport, InstalledEntry, Tf2State } from "../lib/types";
+import { startModUpdate } from "../lib/installs";
+import type { ConflictReport, InstalledEntry, InstalledUpdate, Tf2State } from "../lib/types";
 import { Badge, EmptyState, ErrorBanner, Spinner } from "./ui";
-import { ChevronIcon, ExternalIcon, FolderIcon, GripIcon, RefreshIcon, TrashIcon } from "./icons";
+import { ChevronIcon, DownloadIcon, ExternalIcon, FolderIcon, GripIcon, RefreshIcon, TrashIcon } from "./icons";
 
 function Toggle({
   checked,
@@ -50,6 +51,8 @@ function EntryRow({
   onToggle,
   onUninstall,
   onReveal,
+  update,
+  onUpdate,
   dragHandlers,
   dragging,
   dragOver,
@@ -60,6 +63,8 @@ function EntryRow({
   onToggle: () => void;
   onUninstall: () => void;
   onReveal: () => void;
+  update?: InstalledUpdate | null;
+  onUpdate?: () => void;
   dragHandlers?: HTMLAttributes<HTMLLIElement>;
   dragging?: boolean;
   dragOver?: boolean;
@@ -116,7 +121,11 @@ function EntryRow({
             {title}
           </p>
           {manifest && <Badge tone="accent">managed</Badge>}
-          {!entry.enabled && <Badge tone="warn">disabled</Badge>}
+          {update && (
+            <Badge tone="accent" className="shrink-0">
+              update
+            </Badge>
+          )}          {!entry.enabled && <Badge tone="warn">disabled</Badge>}
           {entry.conflictCount > 0 && (
             <Badge tone="warn">
               {entry.conflictCount} overlap{entry.conflictCount === 1 ? "" : "s"}
@@ -150,8 +159,23 @@ function EntryRow({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5 text-zinc-500">
-        {manifest?.profileUrl && (
+        {update && onUpdate && (
           <button
+            type="button"
+            title={
+              update.update.reason === "missing_file"
+                ? `Replaced on GameBanana by ${update.update.fileName}`
+                : "Re-uploaded on GameBanana"
+            }
+            disabled={busy}
+            onClick={onUpdate}
+            className="flex h-7 items-center gap-1 rounded-md border border-ember-500/40 px-2 text-[10.5px] font-semibold text-ember-300 transition hover:bg-ember-500/15 disabled:opacity-40"
+          >
+            <DownloadIcon className="h-3 w-3" />
+            Update
+          </button>
+        )}
+        {manifest?.profileUrl && (          <button
             type="button"
             title="Open on GameBanana"
             onClick={() => void openUrl(manifest.profileUrl ?? "").catch(() => undefined)}
@@ -212,7 +236,8 @@ export default function Installed({
   const [showConflicts, setShowConflicts] = useState(false);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
-
+  const [updates, setUpdates] = useState<Record<string, InstalledUpdate>>({});
+  const [checking, setChecking] = useState(false);
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -228,10 +253,24 @@ export default function Installed({
     }
   }, []);
 
+  // Update checks hit the network, so they run beside the scan and never block
+  // the list: a failure just leaves the previous state alone.
+  const checkForUpdates = useCallback(async () => {
+    setChecking(true);
+    try {
+      const found = await api.checkUpdates();
+      setUpdates(Object.fromEntries(found.map((item) => [item.path, item])));
+    } catch {
+      /* offline or rate-limited — keep what we knew */
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
     void load();
-  }, [load, refreshToken]);
-
+    void checkForUpdates();
+  }, [load, checkForUpdates, refreshToken]);
   // "Delete?" only stays armed for a few seconds.
   useEffect(() => {
     if (!confirmPath) return;
@@ -272,6 +311,19 @@ export default function Installed({
   const enabled = entries?.filter((entry) => entry.enabled) ?? [];
   const disabled = entries?.filter((entry) => !entry.enabled) ?? [];
 
+  const applyUpdate = async (entry: InstalledEntry, target: InstalledUpdate) => {
+    setBusyPath(entry.path);
+    try {
+      await startModUpdate(target.modName, entry.path, target.update.fileId);
+      await load();
+      await checkForUpdates();
+    } finally {
+      setBusyPath(null);
+    }
+  };
+
+  const updateCount = Object.keys(updates).length;
+
   const move = async (from: number, to: number) => {
     if (from === to) return;
     const list = [...enabled];
@@ -303,6 +355,18 @@ export default function Installed({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void checkForUpdates()}
+            disabled={checking}
+            title="Ask GameBanana whether any installed file changed"
+            className="flex items-center gap-1.5 rounded-lg border border-white/8 bg-ink-850 px-3 py-1.5 text-[12px] font-medium text-zinc-300 transition hover:border-white/15 hover:text-zinc-100 disabled:opacity-50"
+          >
+            <DownloadIcon className={cn("h-4 w-4", checking && "animate-pulse")} />
+            {updateCount > 0
+              ? `${updateCount} update${updateCount === 1 ? "" : "s"}`
+              : "Check updates"}
+          </button>
           <button
             type="button"
             onClick={() => void openPath(tf2.customPath ?? "").catch(() => undefined)}
@@ -426,7 +490,11 @@ export default function Installed({
                   onToggle={() => void toggle(entry)}
                   onUninstall={() => void uninstall(entry)}
                   onReveal={() => void openPath(entry.path).catch(() => undefined)}
-                  dragging={draggingIndex === index}
+                  update={updates[entry.path] ?? null}
+                  onUpdate={() => {
+                    const target = updates[entry.path];
+                    if (target) void applyUpdate(entry, target);
+                  }}                  dragging={draggingIndex === index}
                   dragOver={overIndex === index && draggingIndex !== index}
                   dragHandlers={{
                     draggable: true,
@@ -474,7 +542,11 @@ export default function Installed({
                   onToggle={() => void toggle(entry)}
                   onUninstall={() => void uninstall(entry)}
                   onReveal={() => void openPath(entry.path).catch(() => undefined)}
-                />
+                  update={updates[entry.path] ?? null}
+                  onUpdate={() => {
+                    const target = updates[entry.path];
+                    if (target) void applyUpdate(entry, target);
+                  }}                />
               ))}
             </ul>
           </div>

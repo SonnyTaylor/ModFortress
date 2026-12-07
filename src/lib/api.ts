@@ -9,6 +9,7 @@ import type {
   DeepLink,
   InstallReport,
   InstalledEntry,
+  InstalledUpdate,
   LaunchResult,
   MastercomfigCatalog,
   ModDetail,
@@ -72,6 +73,9 @@ export const api = {
     call<MastercomfigCatalog>("mastercomfig_catalog", { refresh }),
   installMastercomfig: (jobId: string, preset: string, addons: string[]) =>
     call<InstallReport>("install_mastercomfig", { jobId, preset, addons }),
+  checkUpdates: () => call<InstalledUpdate[]>("check_updates"),
+  updateMod: (jobId: string, path: string, fileId: number) =>
+    call<InstallReport>("update_mod", { jobId, path, fileId }),
   takePendingDeepLinks: () => call<DeepLink[]>("take_pending_deep_links"),
   schemeStatus: () => call<SchemeStatus>("scheme_status"),
   setSchemeRegistered: (enabled: boolean) =>

@@ -131,7 +131,45 @@ async fn run_install(
         )));
     }
 
-    // Resolve the exact file from the API so the frontend can't spoof checksums.
+    let staging = std::env::temp_dir().join(format!("modfortress-{}", sanitize_component(&request.job_id)));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+
+    let fetched = match fetch_payload(app, gb, request, &staging).await {
+        Ok(fetched) => fetched,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+    };
+
+    let result = place_payload(
+        app,
+        &request.job_id,
+        custom_dir,
+        fetched.payload,
+        fetched.meta,
+        fetched.bytes,
+    );
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+/// A downloaded, verified and unpacked file, ready to be placed in `tf/custom`.
+struct Fetched {
+    payload: Payload,
+    meta: InstallMeta,
+    bytes: u64,
+}
+
+/// Resolve the file from the API (so the frontend can't spoof checksums),
+/// download it, verify its MD5 and unpack it into `staging`.
+async fn fetch_payload(
+    app: &AppHandle,
+    gb: &GameBanana,
+    request: &InstallRequest,
+    staging: &Path,
+) -> Result<Fetched, AppError> {
     let detail_url = gamebanana::detail_url(&request.section, request.mod_id)?;
     let value = gb.get_json(&detail_url).await?;
     let detail = models::parse_detail(&value, &request.section, request.mod_id)
@@ -146,18 +184,13 @@ async fn run_install(
         .clone()
         .ok_or_else(|| AppError::Other("this file has no download URL".into()))?;
 
-    let staging = std::env::temp_dir().join(format!("modfortress-{}", sanitize_component(&request.job_id)));
-    let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging)?;
     let archive_path = staging.join("download.bin");
-
     let downloaded = download(app, gb, &request.job_id, &download_url, &archive_path).await?;
 
     emit(app, &request.job_id, "verifying", downloaded, downloaded, None);
     if let Some(expected) = file.md5.as_deref().filter(|value| !value.is_empty()) {
         let actual = file_md5(&archive_path)?;
         if !actual.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_dir_all(&staging);
             return Err(AppError::Other(format!(
                 "checksum mismatch: expected {expected}, got {actual}"
             )));
@@ -165,13 +198,7 @@ async fn run_install(
     }
 
     emit(app, &request.job_id, "extracting", downloaded, downloaded, None);
-    let payload = match extract_archive(&archive_path, &staging) {
-        Ok(payload) => payload,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(err);
-        }
-    };
+    let payload = extract_archive(&archive_path, staging)?;
 
     emit(app, &request.job_id, "installing", downloaded, downloaded, None);
 
@@ -196,9 +223,111 @@ async fn run_install(
         addons: Vec::new(),
     };
 
-    let result = place_payload(app, &request.job_id, custom_dir, payload, meta, downloaded);
-    let _ = fs::remove_dir_all(&staging);
+    Ok(Fetched {
+        payload,
+        meta,
+        bytes: downloaded,
+    })
+}
+
+pub struct UpdateRequest {
+    pub job_id: String,
+    pub section: String,
+    pub mod_id: i64,
+    pub file_id: i64,
+    /// The `tf/custom` folder to replace; its order prefix is preserved.
+    pub folder_name: String,
+}
+
+/// Replace an installed mod's payload with a newer upload.
+///
+/// The folder name is kept so the load-order prefix, profiles and the enabled
+/// state are untouched. The old payload is moved aside first and only deleted
+/// once the new one is in place, so a failed update leaves the mod working.
+pub async fn update(
+    app: &AppHandle,
+    gb: &GameBanana,
+    custom_dir: &Path,
+    request: UpdateRequest,
+) -> Result<InstallReport, AppError> {
+    let result = run_update(app, gb, custom_dir, &request).await;
+    if let Err(err) = &result {
+        emit(app, &request.job_id, "error", 0, 0, Some(err.to_string()));
+    }
     result
+}
+
+async fn run_update(
+    app: &AppHandle,
+    gb: &GameBanana,
+    custom_dir: &Path,
+    request: &UpdateRequest,
+) -> Result<InstallReport, AppError> {
+    if request.mod_id <= 0 || request.file_id <= 0 {
+        return Err(AppError::InvalidInput("invalid mod or file id".into()));
+    }
+    let target = custom_dir.join(&request.folder_name);
+    if !target.is_dir() {
+        return Err(AppError::NotFound(format!(
+            "{} is no longer installed",
+            request.folder_name
+        )));
+    }
+
+    let staging = std::env::temp_dir().join(format!(
+        "modfortress-update-{}",
+        sanitize_component(&request.job_id)
+    ));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+
+    let install_request = InstallRequest {
+        job_id: request.job_id.clone(),
+        section: request.section.clone(),
+        mod_id: request.mod_id,
+        file_id: request.file_id,
+    };
+    let fetched = match fetch_payload(app, gb, &install_request, &staging).await {
+        Ok(fetched) => fetched,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+    };
+
+    // Move the current payload aside, put the new one in its place, then drop
+    // the old copy. Any failure after the rename restores the original.
+    let retired = custom_dir.join(".mf-update-retired");
+    let _ = fs::remove_dir_all(&retired);
+    fs::rename(&target, &retired)?;
+
+    let placed = install_payload(
+        custom_dir,
+        &fetched.payload,
+        &fetched.meta,
+        Some(&request.folder_name),
+    );
+    let (folder_name, new_target) = match placed {
+        Ok(placed) => placed,
+        Err(err) => {
+            let _ = fs::rename(&retired, &target);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+    };
+
+    let _ = fs::remove_dir_all(&retired);
+    let _ = fs::remove_dir_all(&staging);
+    emit(app, &request.job_id, "done", fetched.bytes, fetched.bytes, None);
+
+    Ok(InstallReport {
+        folder_name,
+        path: steam::path_string(&new_target),
+        kind: fetched.payload.kind,
+        bytes: fetched.bytes,
+        mod_id: request.mod_id,
+        mod_name: fetched.meta.mod_name,
+    })
 }
 
 /// Install a local archive (dropped onto the window) through the same extraction
@@ -335,7 +464,7 @@ pub(crate) fn place_payload(
     meta: InstallMeta,
     bytes: u64,
 ) -> Result<InstallReport, AppError> {
-    let (folder_name, target) = install_payload(custom_dir, &payload, &meta)?;
+    let (folder_name, target) = install_payload(custom_dir, &payload, &meta, None)?;
     emit(app, job_id, "done", bytes, bytes, None);
     Ok(InstallReport {
         folder_name,
@@ -349,21 +478,44 @@ pub(crate) fn place_payload(
 
 /// Copy the payload into `tf/custom/<prefix>_<slug>/` and write its manifest.
 /// Split from [`place_payload`] so it can be tested without a Tauri handle.
+///
+/// `forced_name` replaces an existing folder in place (an update), keeping its
+/// load-order prefix; the name must not already exist on disk.
 fn install_payload(
     custom_dir: &Path,
     payload: &Payload,
     meta: &InstallMeta,
+    forced_name: Option<&str>,
 ) -> Result<(String, PathBuf), AppError> {
-    let prefix = next_order_prefix(custom_dir);
     let slug = slugify(&meta.mod_name);
-    let mut folder_name = format!("{prefix:02}_{slug}");
-    let mut target = custom_dir.join(&folder_name);
-    let mut duplicate = 2;
-    while target.exists() {
-        folder_name = format!("{prefix:02}_{slug}-{duplicate}");
-        target = custom_dir.join(&folder_name);
-        duplicate += 1;
-    }
+    let (prefix, folder_name, target) = match forced_name {
+        Some(name) => {
+            let target = custom_dir.join(name);
+            if target.exists() {
+                return Err(AppError::Other(format!(
+                    "{name} already exists in tf/custom"
+                )));
+            }
+            // Keep the order prefix the folder already carries.
+            let prefix = name
+                .split_once('_')
+                .and_then(|(head, _)| head.parse::<u32>().ok())
+                .unwrap_or_else(|| next_order_prefix(custom_dir));
+            (prefix, name.to_string(), target)
+        }
+        None => {
+            let prefix = next_order_prefix(custom_dir);
+            let mut folder_name = format!("{prefix:02}_{slug}");
+            let mut target = custom_dir.join(&folder_name);
+            let mut duplicate = 2;
+            while target.exists() {
+                folder_name = format!("{prefix:02}_{slug}-{duplicate}");
+                target = custom_dir.join(&folder_name);
+                duplicate += 1;
+            }
+            (prefix, folder_name, target)
+        }
+    };
     fs::create_dir_all(&target)?;
 
     if let Some(single) = payload.single_file.as_ref() {
@@ -902,14 +1054,14 @@ mod tests {
             single_file: None,
         };
 
-        let (folder, target) = install_payload(&custom, &payload, &meta).unwrap();
+        let (folder, target) = install_payload(&custom, &payload, &meta, None).unwrap();
         assert_eq!(folder, "10_local-test-mod");
         assert!(target.join("materials").join("models").join("skin.vmt").is_file());
         let manifest = fs::read_to_string(target.join("manifest.json")).unwrap();
         assert!(manifest.contains("\"source\": \"local\""));
 
         // A second archive with the same name must not clobber the first.
-        let (second, _) = install_payload(&custom, &payload, &meta).unwrap();
+        let (second, _) = install_payload(&custom, &payload, &meta, None).unwrap();
         assert_eq!(second, "20_local-test-mod");
 
         let _ = fs::remove_dir_all(&root);
@@ -957,7 +1109,7 @@ mod tests {
             preset: None,
             addons: Vec::new(),
         };
-        let (folder, target) = install_payload(&custom, &payload, &meta).unwrap();
+        let (folder, target) = install_payload(&custom, &payload, &meta, None).unwrap();
         assert_eq!(folder, "10_fancy-hud");
         assert!(target.join("resource").join("ui").join("hudplayerhealth.res").is_file());
         // A zip-slip entry must never land outside the mod folder.

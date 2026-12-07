@@ -14,7 +14,7 @@ This is the detailed plan behind the summary in the [README](../README.md). Each
 | **v0.3** | Management core | Drag load ordering, file-conflict index (VPK tree parser + folder walks), profiles (save/apply exact set + order), Play/Vanilla launch with restore banner |
 | **v0.4** | One-click & deep links | `modfortress://Mod,<modId>,<fileId>` handler registered under `HKCU` (no admin needed), single-instance handoff so a second launch forwards its link instead of opening a window, confirmation sheet (name, thumbnail, file, AV/archive warnings) before any download, and drag-drop `.zip`/`.7z`/`.vpk` import through the same extraction pipeline |
 | **v0.5 (part)** | mastercomfig source | GitHub release catalogue (5 presets, 11 addons), installs the loose `cfg` tree into `tf/custom` with `cfg/overrides` selecting the preset and exec'ing enabled addons, version stamped in the manifest so updates are detectable |
-## v0.4 — one-click & deep links (shipped)
+| **v0.5 (part 2)** | Update checks | Detects when an installed mod's upload changed (file withdrawn, or re-uploaded in place — compared by file id and MD5, not just a timestamp), badges it in Installed, and updates it in place keeping the load-order prefix and enabled state |## v0.4 — one-click & deep links (shipped)
 
 _Goal: install from the GameBanana website without leaving the browser flow._
 
@@ -65,8 +65,10 @@ _Goal: instant search and "your mods are out of date" warnings._
 - Background sync of `Mod/Index` (~32k TF2 mods) into SQLite FTS5 (tables already exist), resumable,
   rate-limited and opt-in.
 - Offline browse/search with a "live / cached catalogue" indicator; disk cache for thumbnails.
-- Update checks: compare detail `_tsDateUpdated` against the manifest; badge installed mods and offer a
-  one-click update that swaps the payload while keeping order.
+- ~~Update checks~~ — **done in v0.5**: `updates.rs` compares each managed mod's manifest (file id + MD5)
+  against the mod's current file list. A withdrawn file or a changed checksum is flagged; the update swaps
+  the payload in place (old folder moved aside first, restored if the new one fails to place), so ordering,
+  profiles and the enabled state are untouched. Driven from **Check updates** in Installed.
 
 **Done when:** search works with the network disabled after a sync, and an updated mod shows a badge and
 updates in place.

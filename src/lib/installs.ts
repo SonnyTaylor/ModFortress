@@ -192,6 +192,54 @@ export async function startMastercomfigInstall(
   }
 }
 
+/**
+ * Replace an installed mod with a newer GameBanana upload. The backend keeps the
+ * folder name, so the load order and enabled state survive the swap.
+ */
+export async function startModUpdate(
+  name: string,
+  path: string,
+  fileId: number,
+): Promise<void> {
+  await ensureProgressListener();
+
+  const id = newJobId("update");
+  jobs = [
+    {
+      id,
+      modId: 0,
+      name,
+      phase: "queued",
+      received: 0,
+      total: 0,
+      message: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    },
+    ...jobs,
+  ];
+  notify();
+
+  try {
+    const report = await api.updateMod(id, path, fileId);
+    patch(id, {
+      phase: "done",
+      finishedAt: Date.now(),
+      folderName: report.folderName,
+      path: report.path,
+      received: report.bytes,
+      total: report.bytes,
+    });
+    window.setTimeout(() => dismissJob(id), 8000);
+  } catch (err) {
+    patch(id, {
+      phase: "error",
+      finishedAt: Date.now(),
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 /** Surface a rejected drop in the tray instead of inventing a second toast system. */
 export function reportImportError(name: string, message: string) {
   const id = newJobId("reject");

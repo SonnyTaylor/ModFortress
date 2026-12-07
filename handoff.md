@@ -5,6 +5,34 @@
 
 ---
 
+## Session 5 update — 2026-12-07 (v0.5.0: update checks)
+
+**Current release: v0.5.0.** Installed mods can now tell you when their GameBanana upload changed, and update
+themselves in place.
+
+- **`src-tauri/src/updates.rs`** — `managed_mods()` walks `tf/custom` and keeps only mods whose manifest says
+  `source: "gamebanana"` with a real mod/file id (local imports and mastercomfig are skipped). `check()` is a
+  pure comparison: the installed file id is gone → `MissingFile` (offers the newest non-archived file); same
+  file id with a different MD5 → `ChecksumChanged`; otherwise up to date. No timestamp guessing.
+- **`install::update`** — reuses the existing fetch/verify/extract path, then moves the current folder aside,
+  places the new payload under the **same folder name** (so the order prefix, profiles and enabled state all
+  survive), and deletes the old copy only on success; any failure renames the original back.
+- **`install_payload` gained `forced_name`** — the only way to install into an existing name, and it re-derives
+  the order prefix from the folder name instead of appending a new one.
+- **`commands::check_updates` / `update_mod`** — the sweep shares `cached_detail` (the hourly detail cache) with
+  the detail view and skips a mod that fails to load instead of failing the whole sweep.
+- UI: Installed gained a **Check updates** button (shows the count when non-zero), an `update` badge per row
+  with the reason in the tooltip, and an **Update** button. Frontend failures are silent by design — being
+  offline must not break the Installed list.
+- Tests: **61 passed, 3 ignored** (+6: same-upload, re-upload, missing-file/newest, no-checksum, managed-mod
+  scan, local-import refusal). Verified in the running app against the live API with a seeded probe mod: badge
+  + button appeared with "Re-uploaded on GameBanana", and the probe was removed afterwards.
+
+**Next:** the HUD sources (huds.tf / tf2huds.dev) behind a real `Source` adapter, RAR extraction, offline
+catalogue sync, VPK packing.
+
+---
+
 ## Session 4 update — 2026-12-07 (v0.4.1: self-healing vanilla)
 
 **Current release: v0.4.1.** The one footgun left in the launch flow is gone: a vanilla launch used to depend

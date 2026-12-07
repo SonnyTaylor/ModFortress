@@ -191,6 +191,23 @@ export interface InstallReport {
   modName: string;
 }
 
+/** A managed mod whose GameBanana upload changed since it was installed. */
+export interface InstalledUpdate {
+  path: string;
+  folderName: string;
+  section: string;
+  modId: number;
+  modName: string;
+  installedFileId: number;
+  update: {
+    fileId: number;
+    fileName: string;
+    size: number | null;
+    md5: string | null;
+    reason: "missing_file" | "checksum_changed";
+  };
+}
+
 export interface ConflictGroup {
   file: string;
   mods: string[];

@@ -29,6 +29,9 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
   "N overlapping files" panel.
 - **Profiles** — save the current enabled set + load order as a named profile and re-apply it later; applying
   enables exactly the profile's mods, disables everything else and restores the ordering.
+- **Update checks** — asks GameBanana whether an installed mod's upload changed (the file was withdrawn or
+  re-uploaded in place, compared by file id and MD5 rather than a loose timestamp) and offers a one-click
+  update that swaps the payload without losing the mod's load-order prefix or enabled state.
 - **Launch modes** — **Play** launches TF2 through Steam; **Vanilla** stashes every enabled mod, launches, and
   **puts them back automatically when TF2 exits** — a watcher follows the game process, and a startup sweep
   recovers the stash if the app was closed mid-session. A vanilla launch is refused while TF2 is already

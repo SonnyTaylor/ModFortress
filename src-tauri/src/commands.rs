@@ -14,6 +14,7 @@ use crate::profiles;
 use crate::scheme;
 use crate::settings::Settings;
 use crate::steam::{self, InstalledEntry, Tf2State};
+use crate::updates;
 use crate::AppState;
 
 const STEAM_LAUNCH_URL: &str = "steam://rungameid/440";
@@ -547,10 +548,11 @@ pub async fn search(
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn mod_detail(
-    state: State<'_, AppState>,
-    section: String,
+/// Mod detail behind the on-disk cache — shared by the detail view and the
+/// update sweep so both benefit from the same hourly cache.
+async fn cached_detail(
+    state: &AppState,
+    section: &str,
     id: i64,
 ) -> Result<ModDetail, AppError> {
     if id <= 0 {
@@ -560,18 +562,97 @@ pub async fn mod_detail(
 
     if let Some(body) = state.db.cache_get(&key) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
-            if let Some(detail) = models::parse_detail(&value, &section, id) {
+            if let Some(detail) = models::parse_detail(&value, section, id) {
                 return Ok(detail);
             }
         }
     }
 
-    let url = gamebanana::detail_url(&section, id)?;
+    let url = gamebanana::detail_url(section, id)?;
     let value = state.gb.get_json(&url).await?;
     state.db.cache_put(&key, &value.to_string(), DETAIL_TTL_SECONDS);
 
-    models::parse_detail(&value, &section, id)
+    models::parse_detail(&value, section, id)
         .ok_or_else(|| AppError::NotFound(format!("mod {id} could not be parsed")))
+}
+
+#[tauri::command]
+pub async fn mod_detail(
+    state: State<'_, AppState>,
+    section: String,
+    id: i64,
+) -> Result<ModDetail, AppError> {
+    cached_detail(&state, &section, id).await
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledUpdate {
+    pub path: String,
+    pub folder_name: String,
+    pub section: String,
+    pub mod_id: i64,
+    pub mod_name: String,
+    pub installed_file_id: i64,
+    pub update: updates::Candidate,
+}
+
+/// Sweep every managed mod and report the ones whose upload changed.
+///
+/// One detail request per mod, served from the hourly cache when the user has
+/// already looked at the mod. A mod that fails to load is skipped rather than
+/// failing the whole sweep.
+#[tauri::command]
+pub async fn check_updates(
+    state: State<'_, AppState>,
+) -> Result<Vec<InstalledUpdate>, AppError> {
+    let custom = current_custom(&state)?;
+    let mut found = Vec::new();
+
+    for item in updates::managed_mods(Path::new(&custom)) {
+        let Ok(detail) = cached_detail(&state, &item.section, item.mod_id).await else {
+            continue;
+        };
+        if let Some(candidate) = updates::check(item.file_id, item.md5.as_deref(), &detail.files) {
+            found.push(InstalledUpdate {
+                path: item.path,
+                folder_name: item.folder,
+                section: item.section,
+                mod_id: item.mod_id,
+                mod_name: detail.summary.name,
+                installed_file_id: item.file_id,
+                update: candidate,
+            });
+        }
+    }
+
+    Ok(found)
+}
+
+#[tauri::command]
+pub async fn update_mod(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+    path: String,
+    file_id: i64,
+) -> Result<InstallReport, AppError> {
+    let custom = current_custom(&state)?;
+    let item = updates::read_manifest_at(Path::new(&path))?;
+
+    install::update(
+        &app,
+        &state.gb,
+        Path::new(&custom),
+        install::UpdateRequest {
+            job_id,
+            section: item.section,
+            mod_id: item.mod_id,
+            file_id,
+            folder_name: item.folder,
+        },
+    )
+    .await
 }
 
 #[tauri::command]

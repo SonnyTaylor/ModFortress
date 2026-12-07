@@ -11,6 +11,7 @@ mod scheme;
 mod settings;
 mod single;
 mod steam;
+mod updates;
 mod util;
 mod vanilla;
 mod vdf;
@@ -152,6 +153,8 @@ pub fn run() {
             commands::scheme_status,
             commands::mastercomfig_catalog,
             commands::install_mastercomfig,
+            commands::check_updates,
+            commands::update_mod,
             commands::set_scheme_registered,
         ])
         .run(tauri::generate_context!())

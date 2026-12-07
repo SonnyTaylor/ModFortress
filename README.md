@@ -30,7 +30,9 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 - **Profiles** — save the current enabled set + load order as a named profile and re-apply it later; applying
   enables exactly the profile's mods, disables everything else and restores the ordering.
 - **Launch modes** — **Play** launches TF2 through Steam; **Vanilla** stashes every enabled mod, launches, and
-  leaves a restore banner so mods can be put back once the game is closed.
+  **puts them back automatically when TF2 exits** — a watcher follows the game process, and a startup sweep
+  recovers the stash if the app was closed mid-session. A vanilla launch is refused while TF2 is already
+  running, because `tf/custom` is only read at boot.
 - **Locker** — Grimoire-style locker: a grid of all nine classes (plus All Class) with portraits, favourite
   stars and live counts. Opening a class lists the mods installed in `tf/custom` for it (attributed by name and
   by `models/player/<class>` paths inside folders and VPK trees), and **Browse more skins** jumps to Browse with
@@ -58,7 +60,7 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 ## Not built yet
 
 `modfortress://` one-click installs + single-instance, RAR archives, update checks, the offline catalogue
-mirror, VPK pack/merge, auto-restore for vanilla launches, and the extra sources (mastercomfig, huds.tf,
+mirror, VPK pack/merge, and the extra sources (mastercomfig, huds.tf,
 tf2huds.dev).
 
 The detailed milestone plan lives in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -164,7 +166,7 @@ Full detail, acceptance criteria and risks: **[docs/ROADMAP.md](docs/ROADMAP.md)
 | v0.5 | mastercomfig, huds.tf, tf2huds.dev sources | planned |
 | v0.6 | Offline FTS catalogue, update checks | planned |
 | v0.7 | VPK pack/merge, RAR, config/HUD/crosshair tools | planned |
-| Ongoing | Auto-restore vanilla, updater, signing, CI, cross-platform | planned |
+| Ongoing | Updater, signing, CI, cross-platform | planned |
 
 ## Decisions taken in this milestone
 

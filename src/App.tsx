@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import { api } from "./lib/api";
 import { dismissDeepLink, initDeepLinks, useDeepLinks } from "./lib/deeplinks";
 import { reportImportError, startLocalImport } from "./lib/installs";
-import type { AppStatus, BrowsePreset, Settings, VanillaStatus } from "./lib/types";
+import type { AppStatus, BrowsePreset, Settings, VanillaRestoreReport, VanillaStatus } from "./lib/types";
 import Browse from "./components/Browse";
 import ConfigView from "./components/ConfigView";
 import DeepLinkSheet from "./components/DeepLinkSheet";
@@ -79,6 +80,26 @@ export default function App() {
 
   useEffect(() => {
     void refreshVanilla();
+  }, [refreshVanilla]);
+
+  // The backend restores the stash by itself when TF2 exits; drop the banner
+  // and refresh the mod list as soon as it says so.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+
+    void listen<VanillaRestoreReport>("vanilla-restored", () => {
+      void refreshVanilla();
+      setRefreshToken((token) => token + 1);
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else stop = unlisten;
+    });
+
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
   }, [refreshVanilla]);
 
   // One-click links queued by the backend, including ones that arrived before
@@ -243,8 +264,10 @@ export default function App() {
           {vanilla?.active && (
             <div className="flex shrink-0 items-center gap-3 border-b border-amber-500/25 bg-amber-500/10 px-5 py-2 text-[12px] text-amber-200">
               <span className="min-w-0 truncate">
-                Vanilla launch: {vanilla.count} mod{vanilla.count === 1 ? "" : "s"} stashed. Restore them once TF2
-                is closed.
+                Vanilla launch: {vanilla.count} mod{vanilla.count === 1 ? "" : "s"} stashed.{" "}
+                {vanilla.gameRunning
+                  ? "They restore automatically when TF2 closes."
+                  : "TF2 isn't running — restore them whenever you like."}
               </span>
               <button
                 type="button"
@@ -252,7 +275,7 @@ export default function App() {
                 disabled={launching}
                 className="ml-auto shrink-0 rounded-md border border-amber-500/40 px-2 py-1 text-[11px] font-medium transition hover:bg-amber-500/15 disabled:opacity-50"
               >
-                Restore mods
+                Restore now
               </button>
             </div>
           )}

@@ -225,6 +225,14 @@ export interface VanillaStatus {
   active: boolean;
   count: number;
   stashedAt: number | null;
+  /** Whether TF2 is up right now. */
+  gameRunning: boolean;
+}
+
+export interface VanillaRestoreReport {
+  restored: number;
+  skipped: number;
+  error: string | null;
 }
 
 export interface LaunchResult {

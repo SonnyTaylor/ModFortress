@@ -12,6 +12,7 @@ mod settings;
 mod single;
 mod steam;
 mod util;
+mod vanilla;
 mod vdf;
 mod vpk;
 
@@ -110,6 +111,9 @@ pub fn run() {
             }) {
                 eprintln!("could not listen for a second instance: {err}");
             }
+            // A vanilla launch that outlived the last app run restores itself here.
+            crate::vanilla::recover_if_stranded(app.handle().clone());
+
 
             // The webview is not listening yet, so this event may be dropped — the
             // queued link is the source of truth and the frontend drains it on mount.

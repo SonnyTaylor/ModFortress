@@ -87,8 +87,10 @@ autoexec can be managed without touching files by hand.
 
 ## Platform & quality (ongoing)
 
-- Auto-restore for vanilla launches (poll for `hl2.exe` / `tf_win64.exe`, restore once booted, crash-safe
-  marker so a crash can't strand mods).
+- ~~Auto-restore for vanilla launches~~ — **done in v0.4.1**: `vanilla.rs` follows `tf_win64.exe` / `hl2.exe`
+  and restores the stash when the game exits, the marker survives a crash (startup sweep restores a stranded
+  stash once the game is gone and the marker is older than a minute), and a vanilla launch is refused while
+  TF2 is running because `tf/custom` is only scanned at boot.
 - Tauri auto-updater, signed Windows builds, `SHA256SUMS`.
 - CI: `cargo test` + clippy, `tsc`, Vite build, Windows packaging; Linux/macOS detection paths verified.
 - Accessibility pass and full keyboard navigation.

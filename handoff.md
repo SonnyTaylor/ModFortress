@@ -5,6 +5,35 @@
 
 ---
 
+## Session 4 update — 2026-12-07 (v0.4.1: self-healing vanilla)
+
+**Current release: v0.4.1.** The one footgun left in the launch flow is gone: a vanilla launch used to depend
+on the user clicking "Restore mods" afterwards, and if they forgot (or the app closed while they played) their
+mods stayed in the stash and TF2 looked broken.
+
+- **`src-tauri/src/vanilla.rs`** now owns the whole flow: `stash_all`, `restore_all`, `status`, the marker
+  file, and process detection. `commands.rs` only wires it to IPC.
+- **Auto-restore**: after a vanilla launch, `watch_until_exit` follows `tf_win64.exe` / `hl2.exe` (300 s to
+  appear, polled every 3 s) and restores the stash 2 s after the game exits, then emits `vanilla-restored`
+  and the banner disappears by itself.
+- **Crash-safe**: `recover_if_stranded` runs at startup — if a marker survives a crash and the game is gone
+  and the marker is older than 60 s, the stash is restored without asking. The grace period stops a
+  just-launched session from being restored out from under the game.
+- **Refuses a vanilla launch while TF2 is running** — `tf/custom` is only scanned at boot, so stashing
+  mid-session would do nothing and strand the stash.
+- **Restore is collision-safe**: entries that reappeared in `tf/custom` are left in the stash and counted as
+  `skipped` instead of overwriting the newcomer; the marker is cleared either way so it cannot loop.
+- Frontend: `VanillaStatus.gameRunning` drives the banner copy ("restores automatically when TF2 closes" vs
+  "restore them whenever you like"), and a `vanilla-restored` listener refreshes the installed list.
+- Tests: **55 passed, 3 ignored** (+6 vanilla ones: tasklist matching, stash→restore round trip, stash
+  collision refusal, skip-on-conflict, no-marker no-op, status). Verified in the running app with a seeded
+  marker: banner rendered, "Restore now" cleared the marker and dropped the banner.
+
+**Next:** update checks for installed GameBanana mods (`_tsDateUpdated` vs the manifest), then the HUD sources
+(huds.tf / tf2huds.dev) behind a real `Source` adapter, then RAR + VPK packing.
+
+---
+
 ## Session 3 update — 2026-12-05 (v0.4 + mastercomfig)
 
 **Current release: v0.4.** Two roadmap items landed on top of v0.3:

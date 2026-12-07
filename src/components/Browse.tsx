@@ -74,7 +74,9 @@ export default function Browse({
         if (requestRef.current !== requestId) return;
         setRecords(result.records);
         setTotal(result.total);
-        setHasMore(result.isComplete);
+        // `_bIsComplete` is unreliable (false even on the last page), so decide
+        // from the record count instead.
+        setHasMore(result.records.length > 0 && result.records.length < result.total);
       } catch (err) {
         if (requestRef.current === requestId) setError(errorMessage(err));
       } finally {
@@ -116,18 +118,20 @@ export default function Browse({
         ? await api.search(query, section, nextPage)
         : await api.browse(section, nextPage, sort, categoryId);
       if (requestRef.current !== requestId) return;
-      setRecords((previous) => {
-        const seen = new Set(previous.map((record) => `${record.section}:${record.id}`));
-        return [...previous, ...result.records.filter((record) => !seen.has(`${record.section}:${record.id}`))];
-      });
+      const seen = new Set(records.map((record) => `${record.section}:${record.id}`));
+      const fresh = result.records.filter(
+        (record) => !seen.has(`${record.section}:${record.id}`),
+      );
+      setRecords((previous) => [...previous, ...fresh]);
       setPage(nextPage);
-      setHasMore(result.isComplete);
+      // An empty page means the end; otherwise keep going while the total says so.
+      setHasMore(result.records.length > 0 && records.length + fresh.length < result.total);
     } catch (err) {
       if (requestRef.current === requestId) setError(errorMessage(err));
     } finally {
       setLoadingMore(false);
     }
-  }, [loading, loadingMore, hasMore, page, searchMode, query, section, sort, categoryId]);
+  }, [loading, loadingMore, hasMore, page, searchMode, query, section, sort, categoryId, records]);
 
   // Infinite scroll: fetch the next page when the sentinel approaches the viewport.
   useEffect(() => {
@@ -303,10 +307,23 @@ export default function Browse({
                 ))}
               </div>
 
-              <div ref={sentinelRef} className="flex h-14 items-center justify-center">
+              <div ref={sentinelRef} className="flex flex-col items-center justify-center gap-2 py-4">
                 {loadingMore && <Spinner />}
-                {!hasMore && !loadingMore && (
-                  <span className="text-[11px] text-zinc-600">End of results</span>
+                {!loadingMore && hasMore && (
+                  <button
+                    type="button"
+                    onClick={() => void loadMore()}
+                    className="rounded-md border border-white/10 bg-ink-850 px-4 py-1.5 text-[12px] font-medium text-zinc-300 transition hover:border-white/20 hover:text-zinc-100"
+                  >
+                    Load more
+                  </button>
+                )}
+                {!loadingMore && (
+                  <span className="text-[11px] text-zinc-600">
+                    {visibleRecords.length}
+                    {total > 0 ? ` of ${formatCount(total)}` : ""}
+                    {hasMore ? "" : " · end of results"}
+                  </span>
                 )}
               </div>
             </>

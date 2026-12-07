@@ -5,6 +5,17 @@
 
 ---
 
+## Session 5 update — 2026-12-07 (v0.5.1: Browse pagination fix)
+
+**Bug fixed:** Browse only ever showed the first page and never offered more. `hasMore` was wired to
+GameBanana's `_aMetadata._bIsComplete`, which is **false on every page** (verified against pages 1, 2 and
+650 of 32,783 records) — so the app always believed it had reached the end. `isComplete` is now ignored;
+pagination is decided by comparing loaded records against `_nRecordCount`, an empty page ends the list, and
+the footer gained an explicit **Load more** button (plus "N of 32.8K" progress) so the list is usable even
+if the intersection observer never fires. Verified in the running app: 76 → 112 records after one click.
+
+---
+
 ## Session 5 update — 2026-12-07 (v0.5.0: update checks)
 
 **Current release: v0.5.0.** Installed mods can now tell you when their GameBanana upload changed, and update

@@ -11,7 +11,8 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ## What works today
 
-- **Steam & TF2 detection** — Windows registry `SteamPath`, `steamapps/libraryfolders.vdf` (all libraries),
+- **Steam & TF2 detection** — on Windows the registry `SteamPath` and on Linux the standard
+  `~/.steam`, `~/.local/share/Steam`, Flatpak and Snap locations, `steamapps/libraryfolders.vdf` (all libraries),
   validation via `tf/gameinfo.txt`, plus a manual override path in Settings.
 - **GameBanana catalogue** — Mods, Sounds, Sprays and Scripts for TF2 (game id `297`), the full nested category
   tree (with class icons for Skins), six sort orders (defaults to **Most liked**) and infinite scrolling.
@@ -23,7 +24,7 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
   `tf/custom/<order>_<slug>/` with a `manifest.json`, then **enable/disable** (moves it to a local stash) and
   **uninstall**. RAR is refused with a clear message for now.
 - **Installed manager** — enabled/disabled groups, manifest thumbnails and names, class emblems, reveal in
-  Explorer, and a two-step delete. **Drag rows to change load order** (renames the `10_/20_` prefixes).
+  the file manager, and a two-step delete. **Drag rows to change load order** (renames the `10_/20_` prefixes).
 - **Conflict detection** — every installed mod's file list is indexed (folder walks and VPK directory trees) in
   SQLite; overlapping paths are grouped with the winning mod, shown as a per-mod overlap badge and an expandable
   "N overlapping files" panel.
@@ -60,11 +61,13 @@ loadout of mods organised. Built with Tauri 2 (Rust) and React.
 
 ![Vanilla launch](docs/screenshots/vanilla.jpg)
 
+![Settings](docs/screenshots/settings.png)
+
 ## Not built yet
 
-`modfortress://` one-click installs + single-instance, RAR archives, update checks, the offline catalogue
-mirror, VPK pack/merge, and the extra sources (mastercomfig, huds.tf,
-tf2huds.dev).
+RAR archives, the offline catalogue mirror, VPK pack/merge, the extra HUD sources
+(huds.tf, tf2huds.dev), and lowercase path normalisation for case-sensitive Linux
+installs.
 
 The detailed milestone plan lives in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -100,7 +103,8 @@ scripts/             icon generation, DevTools-protocol driver for UI verificati
 
 ## Development
 
-Requires Node 20+, pnpm, Rust 1.92+ (Tauri 2.13), and WebView2 on Windows.
+Requires Node 20+, pnpm, Rust 1.92+ (Tauri 2.13), plus WebView2 on Windows or
+WebKitGTK on Linux.
 
 ```bash
 pnpm install
@@ -109,7 +113,14 @@ pnpm check              # tsc --noEmit
 pnpm build              # production frontend bundle
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored   # live GameBanana test
-pnpm tauri build        # MSI + NSIS installers
+pnpm tauri build        # MSI + NSIS on Windows, .deb + AppImage on Linux
+```
+
+On Debian/Ubuntu the native dependencies are:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
 ### UI verification without a browser
@@ -135,6 +146,50 @@ Every install/disable/reorder/profile/launch path can be exercised without touch
 
 The app stores its stash and vanilla marker under `%APPDATA%/com.modfortress.desktop/`, so cleanup is local.
 
+## Linux
+
+Windows and Linux run the same code; only Steam discovery, the one-click URL
+scheme and game-process detection differ. `pnpm tauri build` produces a `.deb`
+and an AppImage (`--bundles deb,appimage`), and CI builds both platforms on every
+push.
+
+| Concern | Windows | Linux |
+| --- | --- | --- |
+| Steam root | `HKCU`/`HKLM\Software\Valve\Steam`, then `Program Files (x86)` | `~/.steam/steam`, `~/.steam/root`, `~/.steam/debian-installation`, `$XDG_DATA_HOME/Steam`, `~/.local/share/Steam`, Flatpak (both layouts), Snap |
+| Extra libraries | `libraryfolders.vdf` | same |
+| Game running? | `tasklist /FO CSV` | `/proc/<pid>/comm` and `/proc/<pid>/cmdline` |
+| One-click links | `HKCU\Software\Classes\modfortress` | `~/.local/share/applications/modfortress-url-handler.desktop` + `xdg-mime default` |
+| Bundles | MSI, NSIS | `.deb`, AppImage |
+
+The AppImage gets special handling: `current_exe()` inside one points at a
+per-run squashfs mount, so the desktop entry is written against `$APPIMAGE`
+instead — otherwise every one-click link would break on the next launch.
+
+Launching TF2 goes through `steam://rungameid/440` and `xdg-open`, so Steam has to
+be the registered handler for `steam://` links — it is, for both native and
+Flatpak installs.
+
+### Troubleshooting
+
+A blank or flickering window on NVIDIA is a WebKitGTK DMA-BUF bug, not this app;
+run with `WEBKIT_DISABLE_DMABUF_RENDERER=1` to work around it. One-click installs
+that open nothing mean the scheme lost its handler — **Settings → One-click
+install** re-registers it, or re-run `xdg-mime default
+modfortress-url-handler.desktop x-scheme-handler/modfortress`.
+
+### Known caveat: file name case
+
+Source looks assets up by exact path on a case-sensitive file system, and most
+mods are authored on Windows where `Materials/` and `materials/` are the same
+folder. Loose files under `tf/custom` therefore have to match the case the engine
+asks for. If a mod installs cleanly and then appears to do nothing, check the
+capitalisation of its top-level folders first. Normalising paths to lowercase at
+install time is the planned fix; it is not implemented yet.
+
+The `sv_pure` limits described in [What works today](#what-works-today) are the
+same on both platforms — Linux changes where the files live, not what a Casual
+server will accept.
+
 ## GameBanana API notes
 
 Verified live against game id **297** (Team Fortress 2):
@@ -154,7 +209,8 @@ Verified live against game id **297** (Team Fortress 2):
 - Downloads: each `_aFiles[]` entry has `_sDownloadUrl` (`https://gamebanana.com/dl/<fileId>`), `_sMd5Checksum`,
   `_sAvResult` and optional `_aAnalysisWarnings`; installs verify the MD5 before extracting.
 - One-click: files advertise `_aModManagerIntegrations` using `<scheme>://<Model>,<modId>,<fileId>`.
-  ModFortress does not register `modfortress://` yet — that is v0.4.
+  ModFortress registers `modfortress://` per user — the registry on Windows, a desktop entry plus
+  `xdg-mime` on Linux — and a second launch hands the link to the running instance.
 
 ## Roadmap
 
@@ -165,11 +221,11 @@ Full detail, acceptance criteria and risks: **[docs/ROADMAP.md](docs/ROADMAP.md)
 | v0.1 | Catalogue, Locker, detection, cache | ✅ shipped |
 | v0.2 | Install pipeline, enable/disable, uninstall | ✅ shipped |
 | v0.3 | Load order, conflicts, profiles, launch modes | ✅ shipped |
-| v0.4 | One-click `modfortress://` links, single-instance, archive drag-drop | next |
-| v0.5 | mastercomfig, huds.tf, tf2huds.dev sources | planned |
-| v0.6 | Offline FTS catalogue, update checks | planned |
-| v0.7 | VPK pack/merge, RAR, config/HUD/crosshair tools | planned |
-| Ongoing | Updater, signing, CI, cross-platform | planned |
+| v0.4 | One-click `modfortress://` links, single-instance, archive drag-drop | ✅ shipped |
+| v0.5 | mastercomfig source, update checks | ✅ shipped |
+| v0.6 | Linux support (detection, scheme, bundles, CI) | ✅ shipped |
+| v0.7 | Offline FTS catalogue, VPK pack/merge, RAR, config/HUD tools | planned |
+| Ongoing | Updater, signing, macOS, Linux path-case normalisation | planned |
 
 ## Decisions taken in this milestone
 

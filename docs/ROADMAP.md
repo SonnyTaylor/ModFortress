@@ -14,7 +14,10 @@ This is the detailed plan behind the summary in the [README](../README.md). Each
 | **v0.3** | Management core | Drag load ordering, file-conflict index (VPK tree parser + folder walks), profiles (save/apply exact set + order), Play/Vanilla launch with restore banner |
 | **v0.4** | One-click & deep links | `modfortress://Mod,<modId>,<fileId>` handler registered under `HKCU` (no admin needed), single-instance handoff so a second launch forwards its link instead of opening a window, confirmation sheet (name, thumbnail, file, AV/archive warnings) before any download, and drag-drop `.zip`/`.7z`/`.vpk` import through the same extraction pipeline |
 | **v0.5 (part)** | mastercomfig source | GitHub release catalogue (5 presets, 11 addons), installs the loose `cfg` tree into `tf/custom` with `cfg/overrides` selecting the preset and exec'ing enabled addons, version stamped in the manifest so updates are detectable |
-| **v0.5 (part 2)** | Update checks | Detects when an installed mod's upload changed (file withdrawn, or re-uploaded in place — compared by file id and MD5, not just a timestamp), badges it in Installed, and updates it in place keeping the load-order prefix and enabled state |## v0.4 — one-click & deep links (shipped)
+| **v0.5 (part 2)** | Update checks | Detects when an installed mod's upload changed (file withdrawn, or re-uploaded in place — compared by file id and MD5, not just a timestamp), badges it in Installed, and updates it in place keeping the load-order prefix and enabled state |
+| **v0.6** | Linux support | Same codebase on Linux: Steam discovery across native / Debian / Flatpak / Snap layouts, `/proc`-based game detection, `modfortress://` registered through an XDG desktop entry + `xdg-mime` (AppImage aware), `.deb`/AppImage bundles, and a CI matrix building both platforms |
+
+## v0.4 — one-click & deep links (shipped)
 
 _Goal: install from the GameBanana website without leaving the browser flow._
 
@@ -58,7 +61,28 @@ can be updated.
 > `huds.tf` / `tf2huds.dev`, the generic `Source` trait (mastercomfig is a module, not yet an adapter), and
 > in-engine verification that `exec` picks up cfgs from `tf/custom`.
 
-## v0.6 — offline catalogue & updates
+## v0.6 — Linux support (shipped)
+
+_Goal: the same app, not a port._
+
+- **Steam discovery** — `~/.steam/steam`, `~/.steam/root`, `~/.steam/debian-installation`, `$XDG_DATA_HOME/Steam`,
+  `~/.local/share/Steam`, Flatpak (`data/Steam` and the older sandbox-home layout) and Snap, then
+  `libraryfolders.vdf` for extra libraries exactly as on Windows.
+- **Game detection** — `tasklist` is replaced by a `/proc/<pid>/comm` + `/proc/<pid>/cmdline` scan: no external
+  tool, no subprocess, and it still recognises Proton because `tf_win64.exe` appears as the basename of a Windows
+  path on the command line.
+- **One-click scheme** — a `modfortress-url-handler.desktop` entry with
+  `MimeType=x-scheme-handler/modfortress` in `$XDG_DATA_HOME/applications`, associated via `xdg-mime default`,
+  refreshed with `update-desktop-database`. Inside an AppImage the entry is written against `$APPIMAGE`, because
+  `current_exe()` points at a per-run squashfs mount.
+- **Paths** — `path_string` only rewrites `\` to `/` on Windows (a backslash is a legal Linux file name) and path
+  comparison only folds case there too.
+- **Packaging + CI** — `bundle.targets: all`, so `pnpm tauri build` yields `.deb`/AppImage on Linux and MSI/NSIS
+  on Windows; `.github/workflows/build.yml` runs `cargo test` and the bundle build on both.
+
+**Outstanding:** lowercase path normalisation (see below) and in-engine verification on a Linux host.
+
+## v0.7 — offline catalogue & updates
 
 _Goal: instant search and "your mods are out of date" warnings._
 
@@ -73,7 +97,7 @@ _Goal: instant search and "your mods are out of date" warnings._
 **Done when:** search works with the network disabled after a sync, and an updated mod shows a badge and
 updates in place.
 
-## v0.7 — toolkit
+## v0.8 — toolkit
 
 _Goal: the fiddly TF2-specific jobs._
 
@@ -94,7 +118,8 @@ autoexec can be managed without touching files by hand.
   stash once the game is gone and the marker is older than a minute), and a vanilla launch is refused while
   TF2 is running because `tf/custom` is only scanned at boot.
 - Tauri auto-updater, signed Windows builds, `SHA256SUMS`.
-- CI: `cargo test` + clippy, `tsc`, Vite build, Windows packaging; Linux/macOS detection paths verified.
+- CI: `cargo test` + clippy, `tsc`, Vite build, Windows + Linux packaging (done in v0.6); macOS detection paths
+  still unverified.
 - Accessibility pass and full keyboard navigation.
 - **Verify the load-order convention in-engine** (does the alphabetically-first folder really win, and does a
   VPK beat a folder?) and update the UI text accordingly.
@@ -107,7 +132,12 @@ autoexec can be managed without touching files by hand.
 - **Archive edge cases**: nested archives, split `_dir.vpk` sets, uppercase extensions, multi-GB map packs.
 - **NSFW in list views** relies on `_bHasContentRatings` because `_bIsNsfw` is omitted there.
 - **GameBanana ToS** for catalogue mirroring has not been reviewed; the mirror stays opt-in until it is.
-- **Windows-first**: Linux/macOS code paths exist but are untested.
+- **File name case on Linux**: Source resolves loose files by exact path on a case-sensitive file system, and
+  Windows-authored mods routinely get `/materials/` vs `/Materials/` wrong. Nothing normalises the paths yet, so
+  some mods install cleanly and then appear inert. Lowercasing payloads at install time (behind a Linux-only
+  option, since it rewrites the author's tree) is the planned fix.
+- **Linux was verified by construction, not in-engine**: the Windows and Linux modules are covering tests on both
+  hosts and the Linux-only module is type-checked, but no run has happened against a real Steam-for-Linux install.
 
 ## Explicitly out of scope (for now)
 

@@ -27,8 +27,12 @@ use crate::AppState;
 /// Emitted when mods were put back, so the UI can drop the banner immediately.
 pub const RESTORED_EVENT: &str = "vanilla-restored";
 
-/// TF2's game binaries: the 64-bit client and the 32-bit fallback.
-const GAME_PROCESSES: [&str; 2] = ["tf_win64.exe", "hl2.exe"];
+/// TF2's game binaries, without the `.exe` suffix.
+///
+/// `tf_win64` is the 64-bit client and `hl2` the 32-bit fallback. Linux has no
+/// `tf_win64` — its native client is `hl2_linux` — while Proton runs the Windows
+/// binary, so the Windows names apply there too.
+const GAME_PROCESSES: [&str; 4] = ["tf_win64", "hl2", "hl2_linux", "hl2_osx"];
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// How long to wait for Steam to actually start the game before giving up.
@@ -182,9 +186,6 @@ pub fn restore_all(data_dir: &Path, custom: &Path) -> Result<RestoreReport, AppE
 }
 
 /// Is TF2 running right now?
-///
-/// `tasklist` is used rather than a Windows API binding so this works without
-/// adding a dependency; the output is tiny and this is polled a few times a minute.
 pub fn game_running() -> bool {
     #[cfg(windows)]
     {
@@ -196,10 +197,14 @@ pub fn game_running() -> bool {
         };
         running_from_tasklist(&String::from_utf8_lossy(&output.stdout))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        proc_has_game(Path::new("/proc"))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let Ok(output) = std::process::Command::new("pgrep")
-            .args(["-f", "tf_win64|hl2_linux|hl2_osx"])
+            .args(["-f", "hl2_linux|hl2_osx"])
             .output()
         else {
             return false;
@@ -208,12 +213,74 @@ pub fn game_running() -> bool {
     }
 }
 
+/// Does this process name belong to TF2?
+///
+/// Split out from the process listings so the matching rules are testable without
+/// a running game.
+pub fn is_game_process(name: &str) -> bool {
+    let name = name.trim().trim_matches('"').to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    let stem = name.strip_suffix(".exe").unwrap_or(name.as_str());
+    GAME_PROCESSES.contains(&stem)
+}
+
 /// Split out so the matching rules are testable without a running game.
 pub fn running_from_tasklist(tasklist_csv: &str) -> bool {
-    let lowered = tasklist_csv.to_ascii_lowercase();
-    GAME_PROCESSES
-        .iter()
-        .any(|process| lowered.contains(process))
+    // `tasklist`, `"/FO CSV"` and `"/NH"` yield one `"image","pid",...` line per
+    // process. Only the first field matters, and it may itself contain no commas.
+    tasklist_csv.lines().any(|line| {
+        let image = line
+            .split(',')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"');
+        is_game_process(image)
+    })
+}
+
+/// Scan a `/proc`-shaped tree for a game process.
+///
+/// Reading `/proc` directly beats shelling out to `pgrep`: no external tool, no
+/// subprocess, and it works in containers where procps is not installed. The root
+/// is a parameter so the scan can be tested against a fake tree.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn proc_has_game(proc_root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // PID directories only: skips `stat`, `self`, `sys`, …
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+
+        let dir = entry.path();
+        if let Ok(comm) = fs::read_to_string(dir.join("comm")) {
+            if is_game_process(&comm) {
+                return true;
+            }
+        }
+        // Under Proton the command line is a Windows path whose basename carries
+        // the name; `comm` can be truncated to 15 bytes and miss it.
+        if let Ok(cmdline) = fs::read(dir.join("cmdline")) {
+            let first = cmdline
+                .split(|byte| *byte == 0)
+                .next()
+                .unwrap_or_default();
+            let text = String::from_utf8_lossy(first);
+            if let Some(base) = text.rsplit(['/', '\\']).next() {
+                if is_game_process(base) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Wait for the game to start, then restore the moment it exits.
@@ -308,6 +375,49 @@ mod tests {
                      \"steamwebhelper.exe\",\"588\",\"Console\",\"1\",\"10 K\"\r\n";
         assert!(!running_from_tasklist(steam));
         assert!(!running_from_tasklist("INFO: No tasks are running"));
+    }
+
+    #[test]
+    fn recognises_binaries_with_and_without_an_exe_suffix() {
+        for name in ["tf_win64", "tf_win64.exe", "TF_WIN64.EXE", " hl2_linux\n", "hl2_osx"] {
+            assert!(is_game_process(name), "{name:?} should be the game");
+        }
+        for name in ["", "steam", "steamwebhelper.exe", "hl2linux", "wine64-preloader"] {
+            assert!(!is_game_process(name), "{name:?} should not be the game");
+        }
+    }
+
+    #[test]
+    fn finds_the_game_in_a_proc_tree() {
+        let root = temp("proc-idle");
+        // A bare `steam` plus the pseudo-entries every /proc has.
+        fs::create_dir_all(root.join("23172")).unwrap();
+        fs::write(root.join("23172").join("comm"), "steam\n").unwrap();
+        fs::write(root.join("23172").join("cmdline"), b"/usr/bin/steam\0--silent\0").unwrap();
+        fs::create_dir_all(root.join("self")).unwrap();
+        fs::write(root.join("stat"), b"cpu 1 2 3\n").unwrap();
+        assert!(!proc_has_game(&root));
+
+        // Native Linux client.
+        fs::create_dir_all(root.join("16408")).unwrap();
+        fs::write(root.join("16408").join("comm"), "hl2_linux\n").unwrap();
+        assert!(proc_has_game(&root));
+        let _ = fs::remove_dir_all(&root);
+
+        // Proton: `comm` is the bare binary, the command line carries a Windows path.
+        let root = temp("proc-proton");
+        fs::create_dir_all(root.join("900")).unwrap();
+        fs::write(root.join("900").join("comm"), "tf_win64.exe\n").unwrap();
+        assert!(proc_has_game(&root));
+
+        fs::write(root.join("900").join("comm"), "wine64-preloader\n").unwrap();
+        fs::write(
+            root.join("900").join("cmdline"),
+            b"Z:\\home\\me\\Steam\\steamapps\\common\\Team Fortress 2\\tf_win64.exe\0",
+        )
+        .unwrap();
+        assert!(proc_has_game(&root));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

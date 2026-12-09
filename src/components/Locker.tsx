@@ -3,6 +3,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 
 import { api } from "../lib/api";
 import { cn, formatBytes, formatCount, relativeTime } from "../lib/format";
+import { revealLabel } from "../lib/platform";
 import type { CategoryNode, InstalledEntry } from "../lib/types";
 import { Badge, EmptyState, ErrorBanner, Spinner } from "./ui";
 import { ChevronIcon, FolderIcon } from "./icons";
@@ -437,7 +438,7 @@ export default function Locker({
                   className="flex w-full items-center justify-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:border-white/20"
                 >
                   <FolderIcon className="h-3.5 w-3.5" />
-                  Reveal in Explorer
+                  {revealLabel}
                 </button>
               </div>
             ) : (

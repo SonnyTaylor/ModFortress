@@ -609,7 +609,79 @@ Note: in git-bash, `[]` in URLs must stay unquoted-safe → always single-quote 
 - Research: done for GameBanana API core paths, TF2 filesystem, prior art.
 - Code: **v0.3 exists** — browsing, Locker, install pipeline, enable/disable, load ordering, conflict index,
   profiles and modded/vanilla launch. See the Session 2 update at the top for detail, verification and commits.
-- Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) (v0.4 one-click/deep links is next; then sources, offline
-  catalogue + updates, toolkit).
-- Recommended next action: register `modfortress://` with the deep-link + single-instance plugins, add the
-  confirmation sheet, and support dragging archives onto the window.
+- Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md).
+- Shipped since this section was written: v0.4 (one-click links, single-instance, drag-drop import), v0.4.1
+  (auto-restore for vanilla launches), v0.5 (mastercomfig, update checks), v0.5.1 (browse pagination), and
+  v0.6 (Linux). See the Session 2/3 updates for detail.
+- Recommended next action: see §10.6.
+
+---
+
+## 10. Session 3 — Linux support (v0.6.0)
+
+Windows and Linux now run the same code. Nothing was forked; every platform difference is behind `#[cfg]` in one
+module per concern, and the *pure* parts of each are compiled and unit-tested on **both** hosts.
+
+### 10.1 What changed
+
+| File | Change |
+| --- | --- |
+| `src-tauri/src/scheme.rs` | Split into `windows` / `linux` / `macos` `imp` modules. Linux writes `$XDG_DATA_HOME/applications/modfortress-url-handler.desktop` with `MimeType=x-scheme-handler/modfortress`, associates it with `xdg-mime default`, refreshes via `update-desktop-database`, and reports registered only when `xdg-mime query default` still names our file. New pure `exec_quote()` / `desktop_entry()` are tested everywhere. |
+| `src-tauri/src/vanilla.rs` | `GAME_PROCESSES` is now suffix-free (`tf_win64`, `hl2`, `hl2_linux`, `hl2_osx`) and matching moved into `is_game_process()`. Linux uses `proc_has_game()` — a `/proc/<pid>/comm` + `/proc/<pid>/cmdline` scan — in place of `pgrep`, so Proton (Windows path as `argv[0]`) is recognised too. `running_from_tasklist` now parses the first CSV field instead of substring-matching the whole dump. |
+| `src-tauri/src/steam.rs` | `steam_home_candidates(home, xdg)` covers native (`~/.steam/steam`, `~/.steam/root`), Debian (`~/.steam/debian-installation`), `$XDG_DATA_HOME/Steam`, `~/.local/share/Steam`, Flatpak (`data/Steam` and the old sandbox-home layout), Snap and macOS, canonical symlink first. `path_string` only rewrites `\`→`/` on Windows, and `same_path` only folds case there. |
+| `src-tauri/tauri.conf.json` | `bundle.targets: "all"` (`.deb` + AppImage on Linux, MSI + NSIS on Windows), `category: Utility`, `icons/icon.png` added for Linux bundlers. |
+| `src/lib/platform.ts` | New: UA-based `isWindows` / `isMac` / `isLinux` and the `revealLabel` / `revealShortLabel` strings, so the UI stops saying "Reveal in Explorer" on Linux. |
+| `src/components/SettingsView.tsx` | New **One-click installs** card. `scheme_status` / `set_scheme_registered` already existed in the API but no UI called them — the scheme is only auto-registered at startup, so a re-register after the app moves on disk was impossible. |
+| `.github/workflows/build.yml` | New: `cargo test` + bundle build matrix on `ubuntu-22.04` and `windows-latest`. Bundles are passed explicitly (`--bundles deb,appimage`) because `"all"` would also attempt an RPM and `rpmbuild` is not on the stock runner. |
+| `README.md`, `docs/ROADMAP.md` | Linux section (layout table, AppImage caveat, `WEBKIT_DISABLE_DMABUF_RENDERER` workaround, file-name-case caveat), roadmap renumbered with v0.6 shipped. |
+
+### 10.2 Things that are easy to get wrong
+
+- **AppImage paths.** Inside an AppImage, `current_exe()` is a *per-run* squashfs mount. A desktop entry built
+  from it goes stale on the next launch, so `launch_target()` prefers `$APPIMAGE`.
+- **`xdg-mime` is not universally installed.** Missing tooling must not fail registration — many desktops read
+  `~/.local/share/applications/*.desktop` directly — but a *present* `xdg-mime` that refuses is a real failure.
+  `status()` treats "no xdg-mime" as "judge by the desktop entry" and "xdg-mime names someone else" as
+  not-registered.
+- **Never assume backslashes.** `path_string` used to rewrite `\`→`/` unconditionally; on Linux a backslash is a
+  legal filename character, so that would corrupt the path.
+- **Case folding is Windows-only.** `same_path` used to lowercase both sides, which merges genuinely distinct
+  Linux directories.
+- **`/proc/*/comm` is capped at 15 bytes** and Proton's `comm` is the *wine* binary, so the cmdline basename must
+  be checked as well.
+
+### 10.3 Verification performed
+
+- `cargo test --lib`: **68 passed**, 3 ignored (live GameBanana / registry-mutating). New tests: desktop entry
+  quoting and MIME line, process-name matching, `/proc` scan against a fake tree (native + Proton), Steam
+  candidate layout and ordering, XDG-unset case, and backslash preservation outside Windows.
+- `cargo check --all-targets`, `cargo build`, `tsc --noEmit`, `vite build`: clean. The two `updates.rs`
+  dead-code warnings are pre-existing.
+- The **Linux-only** `scheme::imp` cannot be compiled on Windows normally, so it was type-checked by temporarily
+  forcing it active (it only uses portable `std` APIs), then reverted — `git diff` confirmed the revert.
+- Runtime smoke test on Windows against the rebuilt binary: `app_status` → `v0.6.0`, TF2 detected at
+  `C:/SteamLibrary/...`, 14 entries in `tf/custom`, no issues; `scheme_status` → registered against the running
+  exe; the new Settings card renders and reads the live registry value.
+
+### 10.4 Not verified
+
+- **No run on a real Linux host.** The Linux code paths are type-checked and their pure logic is tested on
+  Windows, but nothing has exercised Steam-for-Linux discovery, `xdg-mime`, or the `/proc` scanner in anger.
+  The CI matrix exercises the *build*, not a desktop session.
+- macOS. `scheme::register` is a deliberate no-op there: a URL scheme needs `CFBundleURLTypes` in the bundle
+  plist, which is not declared. `steam_home_candidates` does include the macOS path.
+
+### 10.5 Known follow-up: file name case
+
+Source resolves loose files by exact path on a case-sensitive filesystem, and Windows-authored mods routinely
+mismatch `materials/` vs `Materials/`. On Linux such a mod installs cleanly and then looks inert. The fix is
+lowercasing the payload at install time on Linux only (it rewrites the author's tree, so it needs to be an
+option, and it needs care with any mixed-case filenames the game references literally). **Not implemented.**
+
+### 10.6 Recommended next actions
+
+1. Run the app against a real Linux install (Steam native **and** Flatpak) and confirm detection, install,
+   launch and one-click end to end.
+2. Then implement Linux lowercase path normalisation — without it a meaningful share of mods will look broken.
+3. macOS is now the odd one out: it needs `CFBundleURLTypes` plus a bundle target before the same treatment
+   applies.

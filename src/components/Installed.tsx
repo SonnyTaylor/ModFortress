@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { cn, formatBytes, relativeTime } from "../lib/format";
 import { startModUpdate } from "../lib/installs";
 import type { ConflictReport, InstalledEntry, InstalledUpdate, Tf2State } from "../lib/types";
+import { revealShortLabel } from "../lib/platform";
 import { Badge, EmptyState, ErrorBanner, Spinner } from "./ui";
 import { ChevronIcon, DownloadIcon, ExternalIcon, FolderIcon, GripIcon, RefreshIcon, TrashIcon } from "./icons";
 
@@ -186,7 +187,7 @@ function EntryRow({
         )}
         <button
           type="button"
-          title="Reveal"
+          title={revealShortLabel}
           onClick={onReveal}
           className="flex h-7 w-7 items-center justify-center rounded-md transition hover:bg-white/5 hover:text-zinc-200"
         >

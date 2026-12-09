@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
 
 import { api } from "../lib/api";
-import type { AppStatus, Settings, Tf2State } from "../lib/types";
+import type { AppStatus, SchemeStatus, Settings, Tf2State } from "../lib/types";
 import { Badge, ErrorBanner, Spinner } from "./ui";
 import { ChevronIcon, FolderIcon, ShieldIcon } from "./icons";
 
@@ -75,8 +75,35 @@ export default function SettingsView({
   const [detecting, setDetecting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const [scheme, setScheme] = useState<SchemeStatus | null>(null);
+  const [schemeBusy, setSchemeBusy] = useState(false);
 
   const tf2 = detect ?? status.tf2;
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .schemeStatus()
+      .then((next) => {
+        if (!cancelled) setScheme(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const setSchemeEnabled = async (enabled: boolean) => {
+    setSchemeBusy(true);
+    setError(null);
+    try {
+      setScheme(await api.setSchemeRegistered(enabled));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSchemeBusy(false);
+    }
+  };
 
   const update = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -261,6 +288,32 @@ export default function SettingsView({
           <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
             All GameBanana traffic goes through the Rust backend with a 10 req/s client-side budget. Requests are
             cached locally for five minutes.
+          </p>
+        </Card>
+
+        <Card title="One-click installs" icon={<ShieldIcon className="h-4 w-4 text-zinc-500" />}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={scheme?.registered ? "good" : "warn"}>
+              {scheme ? (scheme.registered ? "Registered" : "Not registered") : "Checking…"}
+            </Badge>
+            <span className="text-[11.5px] text-zinc-500">modfortress://</span>
+            <button
+              type="button"
+              onClick={() => void setSchemeEnabled(!scheme?.registered)}
+              disabled={schemeBusy || !scheme}
+              className="ml-auto flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-white/20 disabled:opacity-50"
+            >
+              {schemeBusy && <Spinner className="h-3 w-3" />}
+              {scheme?.registered ? "Turn off" : "Register"}
+            </button>
+          </div>
+
+          <p className="mt-2 truncate font-mono text-[10.5px] text-zinc-600">
+            {scheme?.command ?? "No handler is registered for the scheme."}
+          </p>
+          <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
+            Lets GameBanana's Install button open ModFortress. Registered for the current user only, so it needs no
+            admin rights — and it has to be re-run after the app moves on disk.
           </p>
         </Card>
 

@@ -83,7 +83,7 @@ impl Tf2State {
         let mut issues = Vec::new();
         let steam_path = steam_install_path();
         if steam_path.is_none() {
-            issues.push("Steam installation was not found in the registry or default paths".into());
+            issues.push("Steam installation was not found in the standard locations".into());
         }
 
         let libraries = steam_path
@@ -154,7 +154,14 @@ impl Tf2State {
 }
 
 pub fn path_string(path: impl AsRef<Path>) -> String {
-    path.as_ref().to_string_lossy().replace('\\', "/")
+    let text = path.as_ref().to_string_lossy();
+    // A backslash is a separator only on Windows; on Linux a file name may legally
+    // contain one, so rewriting it would corrupt the path.
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 /// Strip the Windows extended-length prefix (`\\?\`) that `canonicalize` adds.
@@ -261,16 +268,59 @@ fn windows_steam_path() -> Option<PathBuf> {
 fn default_steam_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        paths.push(home.join(".steam").join("steam"));
-        paths.push(home.join(".local").join("share").join("Steam"));
-        paths.push(home.join("Library").join("Application Support").join("Steam"));
-        #[cfg(target_os = "linux")]
-        paths.push(home.join(".var").join("app").join("com.valvesoftware.Steam").join("data").join("Steam"));
+        let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        paths.extend(steam_home_candidates(
+            &PathBuf::from(home),
+            xdg.as_deref(),
+        ));
     }
     if let Some(program_files) = std::env::var_os("ProgramFiles(x86)") {
         paths.push(PathBuf::from(program_files).join("Steam"));
     }
+    paths
+}
+
+/// Where Steam hides itself under a user's home directory, most likely first.
+///
+/// Every install layout shares one detail: `steamapps/` is what matters, and the
+/// real root is whichever of these actually contains it. `~/.steam/steam` is a
+/// symlink on native packages, so this follows it as well as looking directly.
+pub fn steam_home_candidates(home: &Path, xdg_data: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+
+    // Native: the package creates `~/.steam/steam` and `~/.steam/root` as links.
+    paths.push(home.join(".steam").join("steam"));
+    paths.push(home.join(".steam").join("root"));
+    // Debian/Ubuntu's `steam-installer` keeps the real tree here instead.
+    paths.push(home.join(".steam").join("debian-installation"));
+    // Honouring XDG_DATA_HOME is what a non-default installation honours too.
+    if let Some(xdg) = xdg_data {
+        paths.push(xdg.join("Steam"));
+    }
+    paths.push(home.join(".local").join("share").join("Steam"));
+
+    // Flatpak. `data/Steam` is the current layout; older builds kept the whole
+    // thing inside the sandbox home.
+    let flatpak = home
+        .join(".var")
+        .join("app")
+        .join("com.valvesoftware.Steam");
+    paths.push(flatpak.join("data").join("Steam"));
+    paths.push(flatpak.join(".local").join("share").join("Steam"));
+
+    // Snap.
+    paths.push(
+        home.join("snap")
+            .join("steam")
+            .join("common")
+            .join(".local")
+            .join("share")
+            .join("Steam"),
+    );
+
+    // macOS.
+    paths.push(home.join("Library").join("Application Support").join("Steam"));
+
     paths
 }
 
@@ -297,10 +347,15 @@ fn library_folders(steam: &Path) -> Vec<PathBuf> {
 
 fn same_path(a: &Path, b: &Path) -> bool {
     let normalize = |path: &Path| {
-        path.to_string_lossy()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_ascii_lowercase()
+        let text = path.to_string_lossy().replace('\\', "/");
+        let text = text.trim_end_matches('/');
+        // Only Windows has a case-insensitive file system (by default): on Linux
+        // `/games` and `/Games` are genuinely different folders.
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_string()
+        }
     };
     normalize(a) == normalize(b)
 }
@@ -584,6 +639,50 @@ mod tests {
     #[test]
     fn rejects_non_tf2_paths() {
         assert!(normalize_game_root("C:/definitely/not/here").is_none());
+    }
+
+    #[test]
+    fn looks_for_steam_in_every_linux_layout() {
+        let paths = steam_home_candidates(
+            Path::new("/home/me"),
+            Some(Path::new("/xdg/data")),
+        );
+        let found: Vec<String> = paths
+            .iter()
+            // Separators differ per host; the layout being checked does not.
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let has = |needle: &str| found.iter().any(|path| path == needle);
+
+        assert!(has("/home/me/.steam/steam"), "{found:?}");
+        assert!(has("/home/me/.steam/root"), "{found:?}");
+        assert!(has("/home/me/.steam/debian-installation"), "{found:?}");
+        assert!(has("/xdg/data/Steam"), "{found:?}");
+        assert!(has("/home/me/.local/share/Steam"), "{found:?}");
+        assert!(has("/home/me/.var/app/com.valvesoftware.Steam/data/Steam"), "{found:?}");
+        assert!(
+            has("/home/me/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            "{found:?}"
+        );
+        assert!(has("/home/me/snap/steam/common/.local/share/Steam"), "{found:?}");
+        assert!(has("/home/me/Library/Application Support/Steam"), "{found:?}");
+
+        // The canonical symlink is first, so the common case costs one stat.
+        assert_eq!(found.first().map(String::as_str), Some("/home/me/.steam/steam"));
+    }
+
+    #[test]
+    fn skips_xdg_when_it_is_unset() {
+        let paths = steam_home_candidates(Path::new("/home/me"), None);
+        assert!(!paths.iter().any(|path| path.starts_with("/xdg")));
+        // Everything else is still probed.
+        assert!(paths.iter().any(|path| path.ends_with("Steam")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn leaves_literal_backslashes_alone_outside_windows() {
+        assert_eq!(path_string(r"/home/me/a\b"), r"/home/me/a\b");
     }
 
     #[test]

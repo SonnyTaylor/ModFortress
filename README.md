@@ -173,6 +173,8 @@ GameBanana download installed into `tf/custom` with its manifest, and a second
 covered is a real Steam-for-Linux install — there was no Steam in the test
 container, so detection was exercised against a hand-built `tf/` tree.
 
+![ModFortress running on Linux](docs/screenshots/linux.png)
+
 Launching TF2 goes through `steam://rungameid/440` and `xdg-open`, so Steam has to
 be the registered handler for `steam://` links — it is, for both native and
 Flatpak installs.

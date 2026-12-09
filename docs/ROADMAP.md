@@ -136,8 +136,10 @@ autoexec can be managed without touching files by hand.
   Windows-authored mods routinely get `/materials/` vs `/Materials/` wrong. Nothing normalises the paths yet, so
   some mods install cleanly and then appear inert. Lowercasing payloads at install time (behind a Linux-only
   option, since it rewrites the author's tree) is the planned fix.
-- **Linux was verified by construction, not in-engine**: the Windows and Linux modules are covering tests on both
-  hosts and the Linux-only module is type-checked, but no run has happened against a real Steam-for-Linux install.
+- **Linux tested against a hand-built `tf/` tree, not a real Steam install.** Ubuntu 24.04 + WebKitGTK 2.52.6
+  under headless Xvfb: suite green, release build links, scheme registered and queryable via `xdg-mime`, a
+  real GameBanana download installed into `tf/custom` with its manifest, and a second `modfortress://` launch
+  forwarded its link. Steam discovery itself only ran against paths that were created by hand.
 
 ## Explicitly out of scope (for now)
 

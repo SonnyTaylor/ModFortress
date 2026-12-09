@@ -165,6 +165,14 @@ The AppImage gets special handling: `current_exe()` inside one points at a
 per-run squashfs mount, so the desktop entry is written against `$APPIMAGE`
 instead — otherwise every one-click link would break on the next launch.
 
+Verified end to end on Ubuntu 24.04 / WebKitGTK 2.52.6 under a headless Xvfb: the
+whole test suite green, `cargo build --release` linking against WebKitGTK, the
+scheme registered through `xdg-mime` and picked up by `xdg-mime query`, a real
+GameBanana download installed into `tf/custom` with its manifest, and a second
+`modfortress://` launch forwarding its link to the running window. What is *not*
+covered is a real Steam-for-Linux install — there was no Steam in the test
+container, so detection was exercised against a hand-built `tf/` tree.
+
 Launching TF2 goes through `steam://rungameid/440` and `xdg-open`, so Steam has to
 be the registered handler for `steam://` links — it is, for both native and
 Flatpak installs.

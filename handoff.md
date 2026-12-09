@@ -613,7 +613,7 @@ Note: in git-bash, `[]` in URLs must stay unquoted-safe → always single-quote 
 - Shipped since this section was written: v0.4 (one-click links, single-instance, drag-drop import), v0.4.1
   (auto-restore for vanilla launches), v0.5 (mastercomfig, update checks), v0.5.1 (browse pagination), and
   v0.6 (Linux). See the Session 2/3 updates for detail.
-- Recommended next action: see §10.6.
+- Recommended next action: see §10.7.
 
 ---
 
@@ -663,22 +663,51 @@ module per concern, and the *pure* parts of each are compiled and unit-tested on
   `C:/SteamLibrary/...`, 14 entries in `tf/custom`, no issues; `scheme_status` → registered against the running
   exe; the new Settings card renders and reads the live registry value.
 
-### 10.4 Not verified
+### 10.4 Verified on a real Linux host (same day)
 
-- **No run on a real Linux host.** The Linux code paths are type-checked and their pure logic is tested on
-  Windows, but nothing has exercised Steam-for-Linux discovery, `xdg-mime`, or the `/proc` scanner in anger.
-  The CI matrix exercises the *build*, not a desktop session.
-- macOS. `scheme::register` is a deliberate no-op there: a URL scheme needs `CFBundleURLTypes` in the bundle
+Run in a throwaway Proxmox LXC (Ubuntu 24.04, 3 vCPU, 4 GB, WebKitGTK 2.52.6, Rust 1.100.1, headless Xvfb):
+
+- `cargo test --lib`: **68 passed**, 3 ignored — the same green suite as Windows, on Linux.
+- The two Linux-only ignored tests, both passing for real: `detects_a_process_on_the_real_proc_file_system`
+  (spawns a copy of `sleep` named `hl2_linux` and finds it in `/proc`) and `round_trips_the_registration`
+  (register → `status()` → unregister through a real `xdg-mime`).
+- `cargo build --release --features custom-protocol`: links against WebKitGTK. This is the first real compile
+  of the `#[cfg(target_os = "linux")]` modules.
+- GUI launch under Xvfb: window opens at 1360x860, the full UI renders, live GameBanana data loads
+  (32.8K mods, category tree, CDN thumbnails — so the CSP is right on WebKitGTK too), and with no Steam present
+  it degrades to "TF2 not found" instead of erroring.
+- Scheme, from the real app run: `/root/.local/share/applications/modfortress-url-handler.desktop` written with
+  the correct `Exec=%u` and `MimeType=x-scheme-handler/modfortress`, and
+  `xdg-mime query default x-scheme-handler/modfortress` returns `modfortress-url-handler.desktop`.
+- Pointed at a hand-built `tf/` tree: detection reports "Detected (override)", Installed lists the folders with
+  their load-order prefixes, and **a real GameBanana install completed** — download, MD5 verify, zip extract,
+  payload kind `vpk`, placed as `30_scout-fp-animation-overhaul/` with a full `manifest.json`, staging
+  directory removed.
+- One-click: a second `./modfortress "modfortress://Mod,671637,1918738"` exited 0 after forwarding, the first
+  instance stayed the only process and showed the confirmation sheet with the right file preselected.
+- A `.rar` upload was refused with the expected "RAR archives are not supported yet" message, i.e. the negative
+  path behaves too.
+
+One warning only the Linux build produced: `running_from_tasklist` is dead code there (Windows calls it). Now
+`#[cfg_attr(not(windows), allow(dead_code))]`.
+
+### 10.5 Still not verified
+
+- **A real Steam-for-Linux install.** There was no Steam in the test container, so discovery ran against paths
+  created by hand; `libraryfolders.vdf` parsing is unit tested but was never pointed at a real Valve install.
+- **macOS.** `scheme::register` is a deliberate no-op: a URL scheme needs `CFBundleURLTypes` in the bundle
   plist, which is not declared. `steam_home_candidates` does include the macOS path.
+- **Portable-only concerns**: WebKitGTK's NVIDIA DMA-BUF bug and the file-name-case issue below need a real
+  desktop, not a headless container.
 
-### 10.5 Known follow-up: file name case
+### 10.6 Known follow-up: file name case
 
 Source resolves loose files by exact path on a case-sensitive filesystem, and Windows-authored mods routinely
 mismatch `materials/` vs `Materials/`. On Linux such a mod installs cleanly and then looks inert. The fix is
 lowercasing the payload at install time on Linux only (it rewrites the author's tree, so it needs to be an
 option, and it needs care with any mixed-case filenames the game references literally). **Not implemented.**
 
-### 10.6 Recommended next actions
+### 10.7 Recommended next actions
 
 1. Run the app against a real Linux install (Steam native **and** Flatpak) and confirm detection, install,
    launch and one-click end to end.

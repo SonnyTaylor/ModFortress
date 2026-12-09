@@ -227,6 +227,10 @@ pub fn is_game_process(name: &str) -> bool {
 }
 
 /// Split out so the matching rules are testable without a running game.
+///
+/// Only `game_running`'s Windows branch calls this, so it is dead code elsewhere
+/// while remaining the honest way to test the CSV parsing on every host.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn running_from_tasklist(tasklist_csv: &str) -> bool {
     // `tasklist`, `"/FO CSV"` and `"/NH"` yield one `"image","pid",...` line per
     // process. Only the first field matters, and it may itself contain no commas.
@@ -418,6 +422,31 @@ mod tests {
         .unwrap();
         assert!(proc_has_game(&root));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The fake-tree test above only proves the parsing. This one proves the scan
+    /// against a real `/proc`, using a copy of `sleep` renamed to the game binary.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "spawns a process named hl2_linux"]
+    fn detects_a_process_on_the_real_proc_file_system() {
+        let root = temp("proc-real");
+        let fake = root.join("hl2_linux");
+        fs::copy("/bin/sleep", &fake).unwrap();
+        std::process::Command::new(&fake)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        // Give the kernel a moment to publish the pid entry.
+        std::thread::sleep(Duration::from_millis(400));
+
+        let found = proc_has_game(Path::new("/proc"));
+
+        // Leave nothing running, whatever the result.
+        let _ = std::process::Command::new("pkill").args(["-f", "hl2_linux"]).status();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(found, "a process named hl2_linux should look like the game");
     }
 
     #[test]

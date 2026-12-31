@@ -376,7 +376,9 @@ pub async fn repair_mods(state: State<'_, AppState>) -> Result<RepairReport, App
             Err(err) => report.failed.push(format!("{}: {err}", entry.name)),
         }
     }
-    report.renamed = install::pad_prefixes(&custom);
+    let (renamed, failed) = install::pad_prefixes(&custom);
+    report.renamed = renamed;
+    report.failed.extend(failed);
     Ok(report)
 }
 

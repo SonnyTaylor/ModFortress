@@ -969,25 +969,56 @@ pub fn recover_interrupted(dir: &Path) {
     }
 }
 
-/// Pad every load-order prefix to the same width. Returns how many changed.
-pub fn pad_prefixes(custom_dir: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(custom_dir) else {
-        return 0;
+/// How long a rename waits for a folder another program briefly holds open.
+const RENAME_ATTEMPTS: u32 = 10;
+const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Pad every load-order prefix to the same width. Returns how many changed and
+/// a message for each folder that could not be renamed.
+pub fn pad_prefixes(custom_dir: &Path) -> (usize, Vec<String>) {
+    let mut renamed = 0;
+    let mut failed = Vec::new();
+    let names: Vec<String> = match fs::read_dir(custom_dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(err) => return (0, vec![format!("could not read the mods folder: {err}")]),
     };
-    let names: Vec<String> = entries
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names
-        .into_iter()
-        .filter(|name| {
-            let padded = steam::padded_name(name);
-            let target = custom_dir.join(&padded);
-            padded != *name
-                && !target.exists()
-                && fs::rename(custom_dir.join(name), target).is_ok()
-        })
-        .count()
+    for name in names {
+        let padded = steam::padded_name(&name);
+        if padded == name {
+            continue;
+        }
+        let target = custom_dir.join(&padded);
+        if target.exists() {
+            failed.push(format!("{name}: {padded} already exists"));
+            continue;
+        }
+        match rename_patiently(&custom_dir.join(&name), &target) {
+            Ok(()) => renamed += 1,
+            Err(err) => failed.push(format!("{name}: could not be renamed: {err}")),
+        }
+    }
+    (renamed, failed)
+}
+
+/// Rename, retrying while virus scanners or file managers let go of the folder.
+fn rename_patiently(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(err)
+                if attempt < RENAME_ATTEMPTS
+                    && (err.kind() == std::io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(32)) =>
+            {
+                attempt += 1;
+                std::thread::sleep(RENAME_PAUSE);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Rename the given entries in the given order to `010_`, `020_`, … prefixes.
@@ -1021,7 +1052,7 @@ pub fn apply_order(custom_dir: &Path, ordered: &[PathBuf]) -> Result<Vec<String>
                 format!("{} already exists", to.display()),
             ))
         } else {
-            fs::rename(from, to)
+            rename_patiently(from, to)
         };
         if let Err(err) = result {
             for (from, to) in done.into_iter().rev() {
@@ -1212,13 +1243,45 @@ mod tests {
         let _ = fs::remove_dir_all(&custom);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn padding_waits_for_a_busy_folder_and_reports_a_stuck_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let custom = std::env::temp_dir().join(format!("mf-pad-busy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&custom);
+        for name in ["10_busy", "20_stuck"] {
+            fs::create_dir_all(custom.join(name)).unwrap();
+            fs::write(custom.join(name).join("a.txt"), "x").unwrap();
+        }
+        let hold = |name: &str| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(custom.join(name).join("a.txt"))
+                .unwrap()
+        };
+        let (busy, stuck) = (hold("10_busy"), hold("20_stuck"));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(busy);
+        });
+        let (renamed, failed) = pad_prefixes(&custom);
+        release.join().unwrap();
+        assert_eq!(renamed, 1);
+        assert!(custom.join("010_busy").exists());
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].starts_with("20_stuck"));
+        drop(stuck);
+        let _ = fs::remove_dir_all(&custom);
+    }
+
     #[test]
     fn pads_folders_left_by_older_versions() {
         let custom = temp("pad");
         for name in ["10_a", "20_b", "100_c", "unordered"] {
             fs::create_dir_all(custom.join(name)).unwrap();
         }
-        assert_eq!(pad_prefixes(&custom), 2);
+        assert_eq!(pad_prefixes(&custom), (2, Vec::new()));
         assert_eq!(sorted_bases(&custom), vec!["a", "b", "c", "unordered"]);
         let _ = fs::remove_dir_all(&custom);
     }

@@ -98,6 +98,6 @@ There is no telemetry. ModFortress talks to GameBanana and, for mastercomfig, Gi
 ## Licence
 
 The code is [MIT](LICENSE). Team Fortress 2, its logo, class artwork and the TF2 Build font are not covered by that
-licence and belong to their owners. Mods belong to their authors.
+licence and belong to their owners (see [NOTICE](NOTICE)). Mods belong to their authors.
 
 ModFortress is an unofficial fan project, not affiliated with or endorsed by Valve or GameBanana.

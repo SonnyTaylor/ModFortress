@@ -1,8 +1,11 @@
 """Generate ModFortress app icons (rounded dark tile + orange fortress mark)."""
+from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFilter
 
-OUT = r"C:\Users\Sonny Taylor\Projects\ModFortress\src-tauri\icons"
-PUBLIC = r"C:\Users\Sonny Taylor\Projects\ModFortress\public"
+ROOT = Path(__file__).resolve().parent.parent
+OUT = str(ROOT / "src-tauri" / "icons")
+PUBLIC = str(ROOT / "public")
 
 S = 1024
 

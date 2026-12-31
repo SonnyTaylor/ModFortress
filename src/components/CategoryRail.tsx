@@ -1,97 +1,86 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "../lib/format";
 import type { CategoryNode } from "../lib/types";
 import { ChevronIcon } from "./icons";
 import { Spinner } from "./ui";
 
-const CLASS_ICONS: Record<string, string> = {
-  scout: "scout",
-  soldier: "soldier",
-  pyro: "pyro",
-  demoman: "demoman",
-  heavy: "heavy",
-  engineer: "engineer",
-  medic: "medic",
-  sniper: "sniper",
-  spy: "spy",
-};
+const CLASS_NAMES = new Set(["scout", "soldier", "pyro", "demoman", "heavy", "engineer", "medic", "sniper", "spy"]);
 
 function classIconFor(name: string): string | null {
   const key = name.toLowerCase().replace(/^the\s+/, "").trim();
-  return CLASS_ICONS[key] ?? null;
+  return CLASS_NAMES.has(key) ? key : null;
+}
+
+/** Ids from the root down to a category, so the tree can open around it. */
+function pathTo(nodes: CategoryNode[], id: number): number[] {
+  for (const node of nodes) {
+    if (node.id === id) return [node.id];
+    const below = pathTo(node.children, id);
+    if (below.length > 0) return [node.id, ...below];
+  }
+  return [];
 }
 
 function Branch({
   node,
-  depth,
   activeId,
+  open,
+  onToggle,
   onSelect,
 }: {
   node: CategoryNode;
-  depth: number;
   activeId: number | null;
+  open: Set<number>;
+  onToggle: (id: number) => void;
   onSelect: (id: number | null) => void;
 }) {
-  const [open, setOpen] = useState(depth < 1);
-  const hasChildren = node.children.length > 0;
+  const expanded = open.has(node.id);
   const active = activeId === node.id;
   const icon = classIconFor(node.name);
 
   return (
     <li>
       <div
-        className={cn(
-          "group flex items-center rounded-md pr-1 transition",
-          active ? "bg-ember-500/12" : "hover:bg-white/[0.04]",
-        )}
         data-category-id={node.id}
+        className={cn("flex items-center rounded-[5px] transition-colors", active ? "bg-tan" : "hover:bg-slot")}
       >
         <button
           type="button"
-          onClick={() => setOpen((value) => !value)}
-          className={cn(
-            "flex h-6 w-5 items-center justify-center text-zinc-600 hover:text-zinc-300",
-            !hasChildren && "invisible",
-          )}
-          aria-label={open ? "Collapse" : "Expand"}
+          aria-pressed={active}
+          onClick={() => {
+            onSelect(active ? null : node.id);
+            if (!expanded && node.children.length > 0) onToggle(node.id);
+          }}
+          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 text-left text-[13.5px]"
         >
-          <ChevronIcon className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
-        </button>
-        <button
-          type="button"
-          onClick={() => onSelect(active ? null : node.id)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1 text-left"
-          title={node.name}
-        >
-          {icon && (
-            <img
-              src={`/icons/${icon}.png`}
-              alt=""
-              className="h-4 w-4 shrink-0 rounded-[3px] object-cover ring-1 ring-black/50"
-              loading="lazy"
-            />
-          )}
-          <span
-            className={cn(
-              "truncate text-[12px]",
-              active ? "text-ember-300" : "text-zinc-400 group-hover:text-zinc-200",
-            )}
-          >
+          {icon && <img src={`/icons/${icon}.png`} alt="" className="h-5 w-5 shrink-0 rounded-[3px]" />}
+          <span className="truncate" title={node.name}>
             {node.name}
           </span>
           {node.itemCount != null && (
-            <span className={cn("ml-auto shrink-0 text-[10px]", active ? "text-ember-400/80" : "text-zinc-600")}>
+            <span className={cn("ml-auto pr-2 text-[12px] tabular-nums", active ? "text-cream" : "text-tan-light")}>
               {node.itemCount.toLocaleString()}
             </span>
           )}
         </button>
+        {node.children.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onToggle(node.id)}
+            aria-expanded={expanded}
+            aria-label={`${expanded ? "Collapse" : "Expand"} ${node.name}`}
+            className="self-stretch rounded-[5px] px-1.5 text-muted hover:text-cream"
+          >
+            <ChevronIcon className={cn("h-4 w-4 transition-transform", expanded && "rotate-90")} />
+          </button>
+        )}
       </div>
 
-      {open && hasChildren && (
-        <ul className="ml-3.5 border-l border-white/5 pl-1">
+      {expanded && node.children.length > 0 && (
+        <ul className="ml-3 border-l-2 border-slot pl-1.5">
           {node.children.map((child) => (
-            <Branch key={child.id} node={child} depth={depth + 1} activeId={activeId} onSelect={onSelect} />
+            <Branch key={child.id} node={child} activeId={activeId} open={open} onToggle={onToggle} onSelect={onSelect} />
           ))}
         </ul>
       )}
@@ -111,66 +100,51 @@ export default function CategoryRail({
   onSelect: (id: number | null) => void;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState<Set<number>>(new Set());
+  const activePath = useMemo(() => (activeId == null ? [] : pathTo(categories, activeId)), [categories, activeId]);
 
-  // Keep the active category visible when it was chosen outside the rail
-  // (e.g. "Browse more skins" in the Locker). Runs again when the tree lands.
+  // Reveal a category that was chosen elsewhere, e.g. from the Loadout.
   useEffect(() => {
-    if (activeId == null || !listRef.current) return;
-    const target = listRef.current.querySelector<HTMLElement>(
-      `[data-category-id="${activeId}"]`,
+    if (activePath.length === 0) return;
+    setOpen((current) => new Set([...current, ...activePath.slice(0, -1)]));
+    const frame = window.requestAnimationFrame(() =>
+      listRef.current
+        ?.querySelector(`[data-category-id="${activePath[activePath.length - 1]}"]`)
+        ?.scrollIntoView({ block: "nearest" }),
     );
-    target?.scrollIntoView({ block: "center" });
-  }, [activeId, categories]);
+    return () => window.cancelAnimationFrame(frame);
+  }, [activePath]);
+
+  const toggle = (id: number) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   return (
-    <div className="flex w-[238px] shrink-0 flex-col border-r border-white/5 bg-ink-950/40">
-      <div className="flex items-center justify-between px-4 pb-2 pt-3.5">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
-          Categories
+    <div ref={listRef} className="w-[236px] shrink-0 overflow-y-auto pb-6 pl-6 pr-1">
+      <button
+        type="button"
+        onClick={() => onSelect(null)}
+        aria-pressed={activeId == null}
+        className={cn(
+          "mb-0.5 w-full rounded-[5px] px-2.5 py-1.5 text-left text-[13.5px] transition-colors",
+          activeId == null ? "bg-tan" : "hover:bg-slot",
+        )}
+      >
+        Everything
+      </button>
+      {loading && (
+        <p className="flex items-center gap-2 px-2.5 py-3 text-[13px] text-muted">
+          <Spinner /> Loading categories…
         </p>
-        {activeId != null && (
-          <button
-            type="button"
-            onClick={() => onSelect(null)}
-            className="text-[10.5px] font-medium text-ember-400 hover:text-ember-300"
-          >
-            Clear
-          </button>
-        )}
-      </div>
-
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-        <button
-          type="button"
-          onClick={() => onSelect(null)}
-          className={cn(
-            "mb-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition",
-            activeId == null
-              ? "bg-ember-500/12 text-ember-300"
-              : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200",
-          )}
-        >
-          All categories
-        </button>
-
-        {loading && (
-          <div className="flex items-center gap-2 px-2 py-3 text-[11px] text-zinc-500">
-            <Spinner className="h-3.5 w-3.5" /> Loading…
-          </div>
-        )}
-
-        {!loading && categories.length === 0 && (
-          <p className="px-2 py-3 text-[11px] text-zinc-600">No categories for this section.</p>
-        )}
-
-        {!loading && categories.length > 0 && (
-          <ul>
-            {categories.map((node) => (
-              <Branch key={node.id} node={node} depth={0} activeId={activeId} onSelect={onSelect} />
-            ))}
-          </ul>
-        )}
-      </div>
+      )}
+      <ul>
+        {categories.map((node) => (
+          <Branch key={node.id} node={node} activeId={activeId} open={open} onToggle={toggle} onSelect={onSelect} />
+        ))}
+      </ul>
     </div>
   );
 }

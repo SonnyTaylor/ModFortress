@@ -53,7 +53,7 @@ impl ManagedMod {
     }
 }
 
-/// Every enabled, ModFortress-managed GameBanana mod in `tf/custom`.
+/// Every ModFortress-managed GameBanana mod in a folder (`tf/custom` or the stash).
 ///
 /// Locally imported archives and mastercomfig are deliberately skipped: neither
 /// has a GameBanana file to compare against.

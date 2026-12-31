@@ -163,6 +163,16 @@ export interface InstalledEntry {
   manifest: ManifestSummary | null;
   /** Files this mod shares with other enabled mods. */
   conflictCount: number;
+  /** VPKs shipped inside the mod's folder. */
+  vpks: string[];
+  /** The ones unpacked where TF2 can see them. */
+  activeVpks: string[];
+}
+
+export interface RepairReport {
+  unpacked: number;
+  renamed: number;
+  failed: string[];
 }
 
 export type InstallPhase =

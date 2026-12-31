@@ -35,7 +35,8 @@ pub const RESTORED_EVENT: &str = "vanilla-restored";
 const GAME_PROCESSES: [&str; 4] = ["tf_win64", "hl2", "hl2_linux", "hl2_osx"];
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
-/// How long to wait for Steam to actually start the game before giving up.
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(15);
+/// After this long without a game, poll less often.
 const LAUNCH_WAIT: Duration = Duration::from_secs(300);
 /// A marker younger than this could be a launch still in flight — don't judge it.
 const RECOVERY_GRACE_SECONDS: i64 = 60;
@@ -95,7 +96,17 @@ pub fn status(data_dir: &Path) -> VanillaStatus {
     }
 }
 
-/// Move every entry in `tf/custom` into the stash and write the marker.
+fn write_marker(data_dir: &Path, marker: &Marker) -> Result<(), AppError> {
+    let body = serde_json::to_string_pretty(marker)
+        .map_err(|err| AppError::Other(format!("could not write the vanilla marker: {err}")))?;
+    fs::write(marker_path(data_dir), body)?;
+    Ok(())
+}
+
+/// Move every entry in `tf/custom` into the stash.
+///
+/// The marker is written before the first move, so even a crash halfway leaves a
+/// record of what to put back. If one mod cannot be moved, the rest return.
 ///
 /// Refuses up front if anything is already stashed under the same name, so a
 /// half-finished launch can never overwrite a previous stash.
@@ -122,32 +133,34 @@ pub fn stash_all(data_dir: &Path, custom: &Path) -> Result<Marker, AppError> {
         }
     }
 
-    let mut folders = Vec::new();
-    for entry in &entries {
-        let source = Path::new(&entry.path);
-        let name = source
-            .file_name()
-            .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
-            .to_string_lossy()
-            .to_string();
-        install::move_entry(source, &stash.join(&name))?;
-        folders.push(name);
-    }
-
+    let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
     let marker = Marker {
         stashed_at: util::now_unix(),
-        folders,
+        folders: names,
     };
-    let body = serde_json::to_string_pretty(&marker)
-        .map_err(|err| AppError::Other(format!("could not write the vanilla marker: {err}")))?;
-    fs::write(marker_path(data_dir), body)?;
+    write_marker(data_dir, &marker)?;
+
+    for (index, name) in marker.folders.iter().enumerate() {
+        if let Err(err) = install::move_entry(&custom.join(name), &stash.join(name)) {
+            let stuck = marker.folders[..index]
+                .iter()
+                .filter(|name| install::move_entry(&stash.join(name), &custom.join(name)).is_err())
+                .count();
+            // Keep the marker if anything is still stashed: it drives the restore.
+            if stuck == 0 {
+                let _ = fs::remove_file(marker_path(data_dir));
+            }
+            return Err(err);
+        }
+    }
     Ok(marker)
 }
 
 /// Put back everything the marker lists, then clear it.
 ///
 /// Entries that would collide with something newly created in `tf/custom` are
-/// left in the stash instead of overwriting it, and reported as `skipped`.
+/// left in the stash instead of overwriting it, and reported as `skipped`. Ones
+/// that could not be moved stay in the marker so the restore can be retried.
 pub fn restore_all(data_dir: &Path, custom: &Path) -> Result<RestoreReport, AppError> {
     let Some(marker) = read_marker(data_dir) else {
         return Ok(RestoreReport {
@@ -160,6 +173,8 @@ pub fn restore_all(data_dir: &Path, custom: &Path) -> Result<RestoreReport, AppE
     let stash = data_dir.join("stash");
     let mut restored = 0usize;
     let mut skipped = 0usize;
+    let mut failed = Vec::new();
+    let mut error = None;
 
     for folder in &marker.folders {
         let source = stash.join(folder);
@@ -173,15 +188,28 @@ pub fn restore_all(data_dir: &Path, custom: &Path) -> Result<RestoreReport, AppE
         }
         match install::move_entry(&source, &target) {
             Ok(()) => restored += 1,
-            Err(_) => skipped += 1,
+            Err(err) => {
+                failed.push(folder.clone());
+                error = Some(err.to_string());
+            }
         }
     }
 
-    let _ = fs::remove_file(marker_path(data_dir));
+    if failed.is_empty() {
+        let _ = fs::remove_file(marker_path(data_dir));
+    } else {
+        write_marker(
+            data_dir,
+            &Marker {
+                stashed_at: marker.stashed_at,
+                folders: failed,
+            },
+        )?;
+    }
     Ok(RestoreReport {
         restored,
         skipped,
-        error: None,
+        error,
     })
 }
 
@@ -189,8 +217,12 @@ pub fn restore_all(data_dir: &Path, custom: &Path) -> Result<RestoreReport, AppE
 pub fn game_running() -> bool {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        // Without this a console window flashes up on every poll.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let Ok(output) = std::process::Command::new("tasklist")
             .args(["/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         else {
             return false;
@@ -289,70 +321,66 @@ pub fn proc_has_game(proc_root: &Path) -> bool {
 
 /// Wait for the game to start, then restore the moment it exits.
 ///
-/// Runs on its own thread so the UI never blocks. If the game never appears
-/// (the user cancelled the Steam dialog), the marker is left alone and the
-/// banner keeps offering a manual restore.
+/// Runs on its own thread so the UI never blocks. Steam may sit on an update for
+/// a long time first, so this keeps watching until the marker is gone — a manual
+/// restore clears it and ends the thread.
 pub fn watch_until_exit(app: AppHandle, data_dir: PathBuf, custom: PathBuf) {
-    thread::spawn(move || {
-        let deadline = Instant::now() + LAUNCH_WAIT;
-        let mut started = false;
-        while Instant::now() < deadline {
-            if game_running() {
-                started = true;
-                break;
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-        if !started {
-            return;
-        }
-
-        while game_running() {
-            thread::sleep(POLL_INTERVAL);
-        }
-        thread::sleep(EXIT_SETTLE);
-
-        let report = match restore_all(&data_dir, &custom) {
-            Ok(report) => report,
-            Err(err) => RestoreReport {
-                restored: 0,
-                skipped: 0,
-                error: Some(err.to_string()),
-            },
-        };
-        let _ = app.emit(RESTORED_EVENT, &report);
-    });
+    thread::spawn(move || watch(&app, &data_dir, &custom, false));
 }
 
-/// Recover a marker stranded by a crash or by the app being closed mid-session.
-///
-/// Deliberately conservative: it waits a moment for a launch in flight, and does
-/// nothing while the game is up or while the marker is still fresh.
+fn watch(app: &AppHandle, data_dir: &Path, custom: &Path, stranded: bool) {
+    let begun = Instant::now();
+    let mut started = false;
+    loop {
+        let Some(marker) = read_marker(data_dir) else {
+            return;
+        };
+        if game_running() {
+            started = true;
+        } else if started
+            || (stranded && util::now_unix() - marker.stashed_at >= RECOVERY_GRACE_SECONDS)
+        {
+            break;
+        }
+        thread::sleep(if started || begun.elapsed() < LAUNCH_WAIT {
+            POLL_INTERVAL
+        } else {
+            IDLE_POLL_INTERVAL
+        });
+    }
+
+    // The engine can hold its files for a moment, so a failure gets retried.
+    for attempt in 0..5 {
+        thread::sleep(EXIT_SETTLE);
+        let report = restore_all(data_dir, custom).unwrap_or_else(|err| RestoreReport {
+            restored: 0,
+            skipped: 0,
+            error: Some(err.to_string()),
+        });
+        if report.error.is_none() || attempt == 4 {
+            let _ = app.emit(RESTORED_EVENT, &report);
+            return;
+        }
+    }
+}
+
+/// Pick up a marker left by a crash or by closing the app mid-session: restore
+/// now if the game is gone, otherwise when it exits.
 pub fn recover_if_stranded(app: AppHandle) {
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(5));
         let Some(state) = app.try_state::<AppState>() else {
             return;
         };
         let data_dir = state.data_dir.clone();
+        if read_marker(&data_dir).is_none() {
+            return;
+        }
         let settings = state.settings.read().unwrap().clone();
-
-        let Some(marker) = read_marker(&data_dir) else {
-            return;
-        };
-        if game_running() {
-            return;
-        }
-        if util::now_unix() - marker.stashed_at < RECOVERY_GRACE_SECONDS {
-            return;
-        }
-
-        let custom = match steam::Tf2State::detect(settings.tf2_path.as_deref()).custom_path {
-            Some(path) => PathBuf::from(path),
-            None => return,
-        };
-        if let Ok(report) = restore_all(&data_dir, &custom) {
-            let _ = app.emit(RESTORED_EVENT, &report);
+        let detected = steam::Tf2State::detect(settings.tf2_path.as_deref());
+        if let Some(custom) = detected.custom_path {
+            // Let the window attach its listener before anything is announced.
+            thread::sleep(Duration::from_secs(3));
+            watch(&app, &data_dir, Path::new(&custom), true);
         }
     });
 }
@@ -471,6 +499,30 @@ mod tests {
         assert!(read_marker(&root).is_none());
         assert_eq!(fs::read_dir(root.join("stash")).unwrap().count(), 0);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_mod_cancels_the_whole_stash() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp("locked");
+        let custom = root.join("custom");
+        for name in ["010_alpha", "020_beta"] {
+            fs::create_dir_all(custom.join(name)).unwrap();
+            fs::write(custom.join(name).join("f.vmt"), b"x").unwrap();
+        }
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(custom.join("020_beta").join("f.vmt"))
+            .unwrap();
+        assert!(stash_all(&root, &custom).is_err());
+        assert!(custom.join("010_alpha").join("f.vmt").is_file());
+        assert!(custom.join("020_beta").join("f.vmt").is_file());
+        assert_eq!(fs::read_dir(root.join("stash")).unwrap().count(), 0);
+        assert!(read_marker(&root).is_none());
+        drop(lock);
         let _ = fs::remove_dir_all(&root);
     }
 

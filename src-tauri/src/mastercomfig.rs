@@ -353,6 +353,22 @@ async fn run_install(
     ));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
+    let result = build_and_place(app, gb, custom_dir, request, preset, &release, asset, &staging).await;
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_and_place(
+    app: &AppHandle,
+    gb: &GameBanana,
+    custom_dir: &Path,
+    request: &InstallRequest,
+    preset: &Preset,
+    release: &Release,
+    asset: &ReleaseAsset,
+    staging: &Path,
+) -> Result<install::InstallReport, AppError> {
 
     let archive = staging.join(ARCHIVE_ASSET);
     install::emit(app, &request.job_id, "downloading", 0, asset.size, None);
@@ -365,7 +381,6 @@ async fn run_install(
 
     let base = extract.join(BASE_DIR.replace('/', std::path::MAIN_SEPARATOR_STR));
     if !base.is_dir() {
-        let _ = fs::remove_dir_all(&staging);
         return Err(AppError::Other(format!(
             "mastercomfig.zip did not contain {BASE_DIR}"
         )));
@@ -404,9 +419,27 @@ async fn run_install(
         addons: request.addons.clone(),
     };
 
-    let result = install::place_payload(app, &request.job_id, custom_dir, payload, meta, asset.size);
-    let _ = fs::remove_dir_all(&staging);
-    result
+    // Two copies would fight over the same cfgs, so changing preset replaces the
+    // installed one and keeps its place in the load order.
+    let Some(existing) = installed(custom_dir) else {
+        return install::place_payload(app, &request.job_id, custom_dir, payload, meta, asset.size);
+    };
+    let slug = format!("mastercomfig-{}", preset.id);
+    let name = match steam::split_prefix(&existing.folder) {
+        Some((order, _)) => steam::padded_name(&format!("{order}_{slug}")),
+        None => slug,
+    };
+    let (folder_name, target) =
+        install::replace_payload(custom_dir, &existing.folder, &name, &payload, &meta)?;
+    install::emit(app, &request.job_id, "done", asset.size, asset.size, None);
+    Ok(install::InstallReport {
+        folder_name,
+        path: steam::path_string(&target),
+        kind: payload.kind,
+        bytes: asset.size,
+        mod_id: 0,
+        mod_name: meta.mod_name,
+    })
 }
 
 /// Write the files that select the preset and enable addons.

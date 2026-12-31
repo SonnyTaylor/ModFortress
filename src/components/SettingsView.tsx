@@ -1,60 +1,62 @@
 import { useEffect, useState } from "react";
-import { openPath } from "@tauri-apps/plugin-opener";
+import type { ReactNode } from "react";
 
 import { api } from "../lib/api";
-import type { AppStatus, SchemeStatus, Settings, Tf2State } from "../lib/types";
-import { Badge, ErrorBanner, Spinner } from "./ui";
-import { ChevronIcon, FolderIcon, ShieldIcon } from "./icons";
+import { complain, say } from "../lib/toast";
+import type { AppStatus, SchemeStatus, Settings } from "../lib/types";
+import { Button, Notice, PageHeader, Switch, TextInput } from "./ui";
 
-function Toggle({
-  checked,
-  onChange,
-  label,
-  description,
-}: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  label: string;
-  description: string;
-}) {
+function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-6 py-3">
-      <span className="min-w-0">
-        <span className="block text-[12.5px] font-medium text-zinc-200">{label}</span>
-        <span className="mt-0.5 block text-[11.5px] leading-relaxed text-zinc-500">{description}</span>
-      </span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={
-          checked
-            ? "relative mt-0.5 h-5 w-9 shrink-0 rounded-full bg-ember-500 transition"
-            : "relative mt-0.5 h-5 w-9 shrink-0 rounded-full bg-white/10 transition"
-        }
-      >
-        <span
-          className={
-            checked
-              ? "absolute left-[18px] top-0.5 h-4 w-4 rounded-full bg-ink-950 transition"
-              : "absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-zinc-400 transition"
-          }
-        />
-      </button>
-    </label>
+    <section>
+      <h2 className="font-display mb-2.5 text-[18px]">{title}</h2>
+      <div className="divide-y divide-line rounded-[6px] bg-panel px-5">{children}</div>
+    </section>
   );
 }
 
-function Card({ title, icon, children }: { title: string; icon?: React.ReactNode; children: React.ReactNode }) {
+function Row({ title, note, children }: { title: string; note?: ReactNode; children?: ReactNode }) {
   return (
-    <section className="rounded-xl border border-white/5 bg-ink-850/60">
-      <header className="flex items-center gap-2 border-b border-white/5 px-4 py-2.5">
-        {icon}
-        <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">{title}</h2>
-      </header>
-      <div className="px-4 py-3">{children}</div>
-    </section>
+    <div className="flex items-center gap-6 py-3.5">
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold">{title}</p>
+        {note && <p className="mt-0.5 break-words text-[13px] text-muted">{note}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** A text setting that saves on Enter or when a button is pressed. */
+function PathForm({
+  value,
+  placeholder,
+  label,
+  busy,
+  onSave,
+}: {
+  value: string | null;
+  placeholder: string;
+  label: string;
+  busy: boolean;
+  onSave: (value: string | null) => void;
+}) {
+  const [draft, setDraft] = useState(value ?? "");
+  useEffect(() => setDraft(value ?? ""), [value]);
+  const changed = draft.trim() !== (value ?? "");
+  return (
+    <form
+      className="flex gap-2 pb-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (changed) onSave(draft.trim() || null);
+      }}
+    >
+      <TextInput value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={placeholder} aria-label={label} />
+      <Button type="submit" tone="primary" busy={busy} disabled={!changed}>
+        Save
+      </Button>
+    </form>
   );
 }
 
@@ -67,303 +69,126 @@ export default function SettingsView({
   settings: Settings;
   onSaved: (next: Settings) => void;
 }) {
-  const [draft, setDraft] = useState<Settings>(settings);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [detect, setDetect] = useState<Tf2State | null>(null);
-  const [detecting, setDetecting] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const [cleared, setCleared] = useState(false);
   const [scheme, setScheme] = useState<SchemeStatus | null>(null);
-  const [schemeBusy, setSchemeBusy] = useState(false);
-
-  const tf2 = detect ?? status.tf2;
+  const tf2 = status.tf2;
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .schemeStatus()
-      .then((next) => {
-        if (!cancelled) setScheme(next);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+    api.schemeStatus().then(setScheme).catch(() => undefined);
   }, []);
 
-  const setSchemeEnabled = async (enabled: boolean) => {
-    setSchemeBusy(true);
-    setError(null);
-    try {
-      setScheme(await api.setSchemeRegistered(enabled));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSchemeBusy(false);
-    }
-  };
-
-  const update = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    setDraft((current) => ({ ...current, [key]: value }));
-    setSaved(false);
-  };
-
-  const save = async () => {
+  const save = async (changes: Partial<Settings>) => {
     setSaving(true);
-    setError(null);
     try {
-      const next = await api.saveSettings({
-        ...draft,
-        tf2Path: draft.tf2Path?.trim() ? draft.tf2Path.trim() : null,
-        proxy: draft.proxy?.trim() ? draft.proxy.trim() : null,
-      });
-      onSaved(next);
-      setDraft(next);
-      setSaved(true);
-      setDetect(null);
+      onSaved(await api.saveSettings({ ...settings, ...changes }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      complain(err);
     } finally {
       setSaving(false);
     }
   };
 
-  const detectNow = async () => {
-    setDetecting(true);
-    setError(null);
-    try {
-      setDetect(await api.detectTf2());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDetecting(false);
-    }
-  };
-
-  const clearCache = async () => {
-    setClearing(true);
-    setCleared(false);
-    try {
-      await api.clearCache();
-      setCleared(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setClearing(false);
-    }
-  };
-
   return (
-    <div className="h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto flex max-w-[760px] flex-col gap-4">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-[17px] tracking-[0.06em] text-cream">SETTINGS</h1>
-            <p className="mt-0.5 text-[12px] text-zinc-500">Detection, content, network and storage.</p>
-          </div>
-          <div className="flex items-center gap-2">
-            {saved && <Badge tone="good">Saved</Badge>}
-            <button
-              type="button"
-              onClick={() => void save()}
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg bg-ember-500 px-3.5 py-1.5 text-[12px] font-semibold text-ink-950 transition hover:bg-ember-400 disabled:opacity-50"
-            >
-              {saving && <Spinner className="h-3.5 w-3.5 text-ink-950" />}
-              Save changes
-            </button>
-          </div>
-        </div>
-
-        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
-
-        <Card title="Team Fortress 2" icon={<ShieldIcon className="h-4 w-4 text-zinc-500" />}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={tf2.tf2Path ? "good" : "warn"}>
-              {tf2.tf2Path ? `Detected (${tf2.source})` : "Not detected"}
-            </Badge>
-            {tf2.tf2Path && (
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500">{tf2.tf2Path}</span>
+    <div className="h-full overflow-y-auto">
+      <PageHeader title="Settings" />
+      <div className="max-w-[820px] space-y-7 px-6 pb-10">
+        <Group title="Team Fortress 2">
+          <Row
+            title={tf2.tf2Path ? "Game folder" : "TF2 was not found"}
+            note={tf2.tf2Path ?? "Paste the folder that contains the tf folder."}
+          >
+            {tf2.customPath && (
+              <Button onClick={() => void api.openFolder(tf2.customPath ?? "").catch(complain)}>Open mods folder</Button>
             )}
-            <button
-              type="button"
-              onClick={() => void detectNow()}
-              disabled={detecting}
-              className="ml-auto flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-white/20 disabled:opacity-50"
-            >
-              {detecting && <Spinner className="h-3 w-3" />}
-              Detect again
-            </button>
-          </div>
-
-          <div className="mt-3 flex gap-2">
-            <input
-              value={draft.tf2Path ?? ""}
-              onChange={(event) => update("tf2Path", event.target.value || null)}
-              placeholder="Override path, e.g. D:\Games\Team Fortress 2"
-              spellCheck={false}
-              className="h-8 min-w-0 flex-1 rounded-lg border border-white/8 bg-ink-900 px-2.5 font-mono text-[11.5px] text-zinc-200 placeholder:font-sans placeholder:text-zinc-600 focus:border-ember-500/50 focus:outline-none"
+          </Row>
+          <div>
+            <p className="pb-2 pt-3.5 text-[13px] text-muted">
+              Use a different folder. Leave this empty to find TF2 through Steam.
+            </p>
+            <PathForm
+              value={settings.tf2Path}
+              placeholder="D:\SteamLibrary\steamapps\common\Team Fortress 2"
+              label="TF2 folder"
+              busy={saving}
+              onSave={(tf2Path) => void save({ tf2Path })}
             />
           </div>
-
-          <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
-            Leave empty to auto-detect through Steam. Save first, then Detect to apply an override.
-          </p>
-
           {tf2.issues.length > 0 && (
-            <ul className="mt-3 space-y-1 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2">
-              {tf2.issues.map((issue) => (
-                <li key={issue} className="flex gap-2 text-[11.5px] text-amber-300/90">
-                  <span className="text-amber-500/60">•</span>
-                  <span className="min-w-0 break-words">{issue}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {tf2.customPath && (
-            <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-ink-900/60 px-3 py-2">
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-zinc-300">Mods folder</p>
-                <p className="truncate font-mono text-[10.5px] text-zinc-500">{tf2.customPath}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void openPath(tf2.customPath ?? "").catch(() => undefined)}
-                className="flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/5"
-              >
-                <FolderIcon className="h-3.5 w-3.5" /> Open
-              </button>
-            </div>
-          )}
-
-          {tf2.libraries.length > 0 && (
-            <details className="group mt-3">
-              <summary className="flex cursor-pointer items-center gap-1 text-[11.5px] text-zinc-500 hover:text-zinc-300">
-                <ChevronIcon className="h-3 w-3 transition-transform group-open:rotate-90" />
-                {tf2.libraries.length} Steam {tf2.libraries.length === 1 ? "library" : "libraries"}
-              </summary>
-              <ul className="mt-1.5 space-y-0.5 pl-4">
-                {tf2.libraries.map((library) => (
-                  <li key={library} className="truncate font-mono text-[10.5px] text-zinc-600">
-                    {library}
-                  </li>
+            <div className="py-3.5">
+              <Notice tone="warn">
+                {tf2.issues.map((issue) => (
+                  <p key={issue}>{issue}</p>
                 ))}
-              </ul>
-            </details>
+              </Notice>
+            </div>
           )}
-        </Card>
+        </Group>
 
-        <Card title="Content">
-          <div className="divide-y divide-white/5">
-            <Toggle
-              checked={draft.showNsfw}
-              onChange={(value) => update("showNsfw", value)}
-              label="Show NSFW submissions"
-              description="GameBanana flags mature content. When off, those submissions are hidden from browse and search."
+        <Group title="Browsing">
+          <Row title="Show mature content" note="Mods GameBanana marks as not safe for work.">
+            <Switch
+              checked={settings.showNsfw}
+              disabled={saving}
+              onChange={(showNsfw) => void save({ showNsfw })}
+              label="Show mature content"
             />
-            <Toggle
-              checked={draft.blurNsfw}
-              onChange={(value) => update("blurNsfw", value)}
-              label="Blur NSFW thumbnails"
-              description="Card art is blurred until you open the detail panel."
+          </Row>
+          {settings.showNsfw && (
+            <Row title="Blur mature pictures" note="Until you open the mod.">
+              <Switch
+                checked={settings.blurNsfw}
+                disabled={saving}
+                onChange={(blurNsfw) => void save({ blurNsfw })}
+                label="Blur mature pictures"
+              />
+            </Row>
+          )}
+          <Row
+            title="Install from the GameBanana website"
+            note="Lets modfortress:// links open here. You always confirm before anything downloads."
+          >
+            <Switch
+              checked={scheme?.registered ?? false}
+              disabled={!scheme}
+              onChange={(enabled) => void api.setSchemeRegistered(enabled).then(setScheme).catch(complain)}
+              label="Install from the GameBanana website"
+            />
+          </Row>
+        </Group>
+
+        <Group title="Network and storage">
+          <div>
+            <p className="pt-3.5 font-semibold">Proxy</p>
+            <p className="mb-2 text-[13px] text-muted">Only needed if you can't reach GameBanana directly.</p>
+            <PathForm
+              value={settings.proxy}
+              placeholder="http://127.0.0.1:8080"
+              label="Proxy address"
+              busy={saving}
+              onSave={(proxy) => void save({ proxy })}
             />
           </div>
-        </Card>
-
-        <Card title="Network">
-          <label className="block text-[12.5px] font-medium text-zinc-200" htmlFor="proxy">
-            HTTP/SOCKS proxy
-          </label>
-          <input
-            id="proxy"
-            value={draft.proxy ?? ""}
-            onChange={(event) => update("proxy", event.target.value || null)}
-            placeholder="http://127.0.0.1:8080 (optional)"
-            spellCheck={false}
-            className="mt-1.5 h-8 w-full rounded-lg border border-white/8 bg-ink-900 px-2.5 font-mono text-[11.5px] text-zinc-200 placeholder:font-sans placeholder:text-zinc-600 focus:border-ember-500/50 focus:outline-none"
-          />
-          <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
-            All GameBanana traffic goes through the Rust backend with a 10 req/s client-side budget. Requests are
-            cached locally for five minutes.
-          </p>
-        </Card>
-
-        <Card title="One-click installs" icon={<ShieldIcon className="h-4 w-4 text-zinc-500" />}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={scheme?.registered ? "good" : "warn"}>
-              {scheme ? (scheme.registered ? "Registered" : "Not registered") : "Checking…"}
-            </Badge>
-            <span className="text-[11.5px] text-zinc-500">modfortress://</span>
-            <button
-              type="button"
-              onClick={() => void setSchemeEnabled(!scheme?.registered)}
-              disabled={schemeBusy || !scheme}
-              className="ml-auto flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-white/20 disabled:opacity-50"
+          <Row title="Saved GameBanana pages" note="Clear these if a listing looks out of date.">
+            <Button
+              onClick={() =>
+                void api
+                  .clearCache()
+                  .then(() => say("Cleared."))
+                  .catch(complain)
+              }
             >
-              {schemeBusy && <Spinner className="h-3 w-3" />}
-              {scheme?.registered ? "Turn off" : "Register"}
-            </button>
-          </div>
+              Clear
+            </Button>
+          </Row>
+          <Row title="App data" note={status.dataDir}>
+            <Button onClick={() => void api.openFolder(status.dataDir).catch(complain)}>Open</Button>
+          </Row>
+        </Group>
 
-          <p className="mt-2 truncate font-mono text-[10.5px] text-zinc-600">
-            {scheme?.command ?? "No handler is registered for the scheme."}
-          </p>
-          <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
-            Lets GameBanana's Install button open ModFortress. Registered for the current user only, so it needs no
-            admin rights — and it has to be re-run after the app moves on disk.
-          </p>
-        </Card>
-
-        <Card title="Storage">
-          <dl className="grid gap-2 text-[11.5px]">
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-zinc-500">App data</dt>
-              <dd className="truncate font-mono text-[10.5px] text-zinc-300">{status.dataDir}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-zinc-500">Catalog</dt>
-              <dd className="truncate font-mono text-[10.5px] text-zinc-300">{status.dbPath}</dd>
-            </div>
-          </dl>
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void openPath(status.dataDir).catch(() => undefined)}
-              className="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-white/20"
-            >
-              <FolderIcon className="h-3.5 w-3.5" /> Open data folder
-            </button>
-            <button
-              type="button"
-              onClick={() => void clearCache()}
-              disabled={clearing}
-              className="flex items-center gap-1.5 rounded-md border border-white/10 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-white/5 disabled:opacity-50"
-            >
-              {clearing && <Spinner className="h-3 w-3" />}
-              {cleared ? "Cache cleared" : "Clear response cache"}
-            </button>
-          </div>
-        </Card>
-
-        <Card title="About">
-          <div className="flex items-center gap-3">
-            <img src="/icon.png" alt="" className="h-10 w-10 rounded-lg ring-1 ring-white/10" />
-            <div className="min-w-0 flex-1">
-              <p className="text-[12.5px] font-semibold text-zinc-100">ModFortress v{status.version}</p>
-              <p className="text-[11.5px] text-zinc-500">
-                Unofficial TF2 mod manager. Catalog and downloads by GameBanana. MIT licence.
-              </p>
-            </div>
-            <img src="/icons/tf2-logo.png" alt="Team Fortress 2" className="h-9 w-9 opacity-90" />
-          </div>
-          <p className="mt-2 text-[10.5px] leading-relaxed text-zinc-600">
-            Team Fortress 2 and its artwork are property of Valve. This is an unofficial fan project, not affiliated
-            with or endorsed by Valve.
-          </p>
-        </Card>
+        <p className="text-[13px] text-muted">
+          ModFortress {status.version} is a free fan project under the MIT licence. Team Fortress 2 and its artwork belong
+          to Valve, who are not involved. Mods come from GameBanana and belong to their authors.
+        </p>
       </div>
     </div>
   );

@@ -126,6 +126,11 @@ impl Db {
         );
     }
 
+    pub fn cache_remove(&self, key: &str) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute("DELETE FROM kv_cache WHERE key = ?1", params![key]);
+    }
+
     pub fn cache_clear(&self) {
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute("DELETE FROM kv_cache", []);
@@ -316,7 +321,7 @@ mod tests {
             .unwrap();
         assert!(db.conflict_groups().is_empty());
 
-        db.prune_mod_index(&["C:/tf/custom/10_a".to_string()]);
+        db.prune_mod_index(&["C:/tf/custom/10_a".to_string()]).unwrap();
         assert!(db.index_signature("C:/tf/custom/20_b").is_none());
     }
 

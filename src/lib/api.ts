@@ -14,6 +14,7 @@ import type {
   MastercomfigCatalog,
   ModDetail,
   Profile,
+  RepairReport,
   SchemeStatus,
   SearchPage,
   SectionInfo,
@@ -73,7 +74,7 @@ export const api = {
     call<MastercomfigCatalog>("mastercomfig_catalog", { refresh }),
   installMastercomfig: (jobId: string, preset: string, addons: string[]) =>
     call<InstallReport>("install_mastercomfig", { jobId, preset, addons }),
-  checkUpdates: () => call<InstalledUpdate[]>("check_updates"),
+  checkUpdates: (fresh: boolean) => call<InstalledUpdate[]>("check_updates", { fresh }),
   updateMod: (jobId: string, path: string, fileId: number) =>
     call<InstallReport>("update_mod", { jobId, path, fileId }),
   takePendingDeepLinks: () => call<DeepLink[]>("take_pending_deep_links"),
@@ -82,6 +83,10 @@ export const api = {
     call<SchemeStatus>("set_scheme_registered", { enabled }),
   setModEnabled: (path: string, enabled: boolean) =>
     call<string>("set_mod_enabled", { path, enabled }),
+  setActiveVpks: (path: string, names: string[]) =>
+    call<void>("set_active_vpks", { path, names }),
+  repairMods: () => call<RepairReport>("repair_mods"),
+  openFolder: (path: string) => call<void>("open_folder", { path }),
   uninstallMod: (path: string) => call<void>("uninstall_mod", { path }),
   modConflicts: () => call<ConflictReport>("mod_conflicts"),
   setModOrder: (paths: string[]) => call<string[]>("set_mod_order", { paths }),

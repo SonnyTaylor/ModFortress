@@ -9,6 +9,7 @@ use crate::error::AppError;
 use crate::gamebanana;
 use crate::install::{self, InstallReport};
 use crate::mastercomfig;
+use crate::mount;
 use crate::models::{self, BrowsePage, CategoryNode, ModDetail, SearchPage, SectionInfo};
 use crate::profiles;
 use crate::scheme;
@@ -169,21 +170,16 @@ pub async fn set_mod_order(
         return Ok(Vec::new());
     }
     let custom = current_custom(&state)?;
-    let custom_canonical = std::fs::canonicalize(&custom)?;
-
-    let mut ordered: Vec<PathBuf> = Vec::new();
-    for raw in &paths {
-        let canonical = std::fs::canonicalize(PathBuf::from(raw))
-            .map_err(|_| AppError::NotFound(format!("{raw} no longer exists")))?;
-        if !canonical.starts_with(&custom_canonical) || canonical == custom_canonical {
-            return Err(AppError::InvalidInput(
-                "refusing to reorder a path outside tf/custom".to_string(),
-            ));
-        }
-        ordered.push(canonical);
-    }
-
-    install::apply_order(&custom_canonical, &ordered)
+    let ordered = paths
+        .iter()
+        .map(|raw| match owned_mod(&state, raw)? {
+            mod_ref if mod_ref.enabled => Ok(mod_ref.path),
+            _ => Err(AppError::InvalidInput(
+                "only enabled mods have a load order".to_string(),
+            )),
+        })
+        .collect::<Result<Vec<PathBuf>, AppError>>()?;
+    install::apply_order(&std::fs::canonicalize(&custom)?, &ordered)
 }
 
 #[tauri::command]
@@ -247,8 +243,10 @@ pub async fn launch_game(
         let marker = crate::vanilla::stash_all(&state.data_dir, Path::new(&custom))?;
         let stashed = marker.folders.len();
 
-        open::that(STEAM_LAUNCH_URL)
-            .map_err(|err| AppError::Other(format!("could not ask Steam to launch TF2: {err}")))?;
+        if let Err(err) = open::that(STEAM_LAUNCH_URL) {
+            crate::vanilla::restore_all(&state.data_dir, Path::new(&custom))?;
+            return Err(AppError::Other(format!("could not ask Steam to launch TF2: {err}")));
+        }
 
         // Armed before the game appears: the restore fires when it exits.
         crate::vanilla::watch_until_exit(
@@ -281,20 +279,105 @@ pub async fn vanilla_status(
 #[tauri::command]
 pub async fn restore_vanilla(state: State<'_, AppState>) -> Result<usize, AppError> {
     let custom = current_custom(&state)?;
-    Ok(crate::vanilla::restore_all(&state.data_dir, Path::new(&custom))?.restored)
+    let report = crate::vanilla::restore_all(&state.data_dir, Path::new(&custom))?;
+    match report.error {
+        Some(error) => Err(AppError::Other(error)),
+        None => Ok(report.restored),
+    }
 }
 
-
-fn order_key(path: &str) -> (u32, String) {
-    let name = std::path::Path::new(path)
+/// The engine mounts `tf/custom` in plain name order, first one wins.
+fn order_key(path: &str) -> String {
+    Path::new(path)
         .file_name()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let (prefix, rest) = name.split_once('_').unwrap_or(("", name.as_str()));
-    (
-        prefix.parse::<u32>().unwrap_or(u32::MAX),
-        rest.to_ascii_lowercase(),
-    )
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+struct OwnedMod {
+    /// Canonical path.
+    path: PathBuf,
+    enabled: bool,
+}
+
+/// Resolve a path sent by the UI, refusing anything that is not a direct child of
+/// `tf/custom` or the stash.
+fn owned_mod(state: &AppState, raw: &str) -> Result<OwnedMod, AppError> {
+    let path = std::fs::canonicalize(raw)
+        .map_err(|_| AppError::NotFound(format!("{raw} no longer exists")))?;
+    let is_parent = |root: &Path| {
+        std::fs::canonicalize(root).is_ok_and(|root| path.parent() == Some(root.as_path()))
+    };
+    let enabled = is_parent(&current_custom(state)?);
+    if !enabled && !is_parent(&state.data_dir.join("stash")) {
+        return Err(AppError::InvalidInput(
+            "that is not one of your installed mods".to_string(),
+        ));
+    }
+    Ok(OwnedMod { path, enabled })
+}
+
+/// Open a folder in the file manager. The webview has no permission to open
+/// arbitrary paths, so this only accepts the app's own places.
+#[tauri::command]
+pub async fn open_folder(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let target = std::fs::canonicalize(&path)
+        .map_err(|_| AppError::NotFound(format!("{path} no longer exists")))?;
+    let same = |root: &Path| std::fs::canonicalize(root).is_ok_and(|root| root == target);
+    let known = same(&state.data_dir) || current_custom(&state).is_ok_and(|custom| same(&custom));
+    if !known {
+        owned_mod(&state, &path)?;
+    }
+    let folder = if target.is_dir() {
+        target.as_path()
+    } else {
+        target.parent().unwrap_or(&target)
+    };
+    open::that_detached(steam::tidy_path(folder))
+        .map_err(|err| AppError::Other(format!("could not open the folder: {err}")))
+}
+
+/// Choose which of a mod's VPKs the game sees.
+#[tauri::command]
+pub async fn set_active_vpks(
+    state: State<'_, AppState>,
+    path: String,
+    names: Vec<String>,
+) -> Result<(), AppError> {
+    let target = owned_mod(&state, &path)?;
+    mount::activate(&target.path, &names)
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairReport {
+    pub unpacked: usize,
+    pub renamed: usize,
+    pub failed: Vec<String>,
+}
+
+/// Bring mods installed by older versions up to date: unpack VPKs the game was
+/// ignoring and pad prefixes that sorted wrongly.
+#[tauri::command]
+pub async fn repair_mods(state: State<'_, AppState>) -> Result<RepairReport, AppError> {
+    let custom = current_custom(&state)?;
+    let mut entries = steam::scan_custom(&custom)?;
+    entries.extend(steam::scan_stash(&state.data_dir.join("stash"))?);
+
+    let mut report = RepairReport {
+        unpacked: 0,
+        renamed: 0,
+        failed: Vec::new(),
+    };
+    for entry in entries.iter().filter(|entry| entry.kind == "folder") {
+        match mount::activate_default(Path::new(&entry.path)) {
+            Ok(true) => report.unpacked += 1,
+            Ok(false) => {}
+            Err(err) => report.failed.push(format!("{}: {err}", entry.name)),
+        }
+    }
+    report.renamed = install::pad_prefixes(&custom);
+    Ok(report)
 }
 
 fn current_custom(state: &AppState) -> Result<PathBuf, AppError> {
@@ -333,19 +416,22 @@ pub async fn install_mod(
     .await
 }
 
+/// Async so a large archive unpacks off the UI thread.
 #[tauri::command]
-pub fn import_local_archive(
+pub async fn import_local_archive(
     app: AppHandle,
     state: State<'_, AppState>,
     job_id: String,
     path: String,
 ) -> Result<InstallReport, AppError> {
     let custom = current_custom(&state)?;
-    install::import_archive(&app, &custom, &job_id, Path::new(&path))
+    tauri::async_runtime::spawn_blocking(move || {
+        install::import_archive(&app, &custom, &job_id, Path::new(&path))
+    })
+    .await
+    .map_err(|err| AppError::Other(format!("the import stopped unexpectedly: {err}")))?
 }
 
-/// Take every queued one-click link. Draining is deliberate — the sheet shows
-/// each link exactly once.
 #[tauri::command]
 pub async fn mastercomfig_catalog(
     state: State<'_, AppState>,
@@ -384,6 +470,8 @@ pub async fn install_mastercomfig(
     .await
 }
 
+/// Take every queued one-click link. Draining is deliberate — the sheet shows
+/// each link exactly once.
 #[tauri::command]
 pub fn take_pending_deep_links(app: AppHandle) -> Vec<deeplink::DeepLink> {
     deeplink::take(&app)
@@ -420,31 +508,23 @@ pub async fn set_mod_enabled(
     let stash = state.data_dir.join("stash");
     std::fs::create_dir_all(&stash)?;
 
-    let source = PathBuf::from(&path);
-    let source_canonical = std::fs::canonicalize(&source)
-        .map_err(|_| AppError::NotFound(format!("{path} no longer exists")))?;
-    let custom_canonical = std::fs::canonicalize(&custom)?;
-    let stash_canonical = std::fs::canonicalize(&stash)?;
-
-    let inside_custom = source_canonical.starts_with(&custom_canonical);
-    let inside_stash = source_canonical.starts_with(&stash_canonical);
-    if !inside_custom && !inside_stash {
-        return Err(AppError::InvalidInput(
-            "refusing to move a path outside tf/custom".to_string(),
-        ));
-    }
-    if (inside_custom && enabled) || (inside_stash && !enabled) {
-        return Ok(steam::path_string(&source_canonical));
+    let source = owned_mod(&state, &path)?;
+    if source.enabled == enabled {
+        return Ok(steam::path_string(steam::tidy_path(&source.path)));
     }
 
-    let name = source_canonical
+    let name = source
+        .path
         .file_name()
         .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
-        .to_os_string();
+        .to_string_lossy()
+        .into_owned();
     let target = if enabled {
-        custom_canonical.join(&name)
+        // A mod disabled by an older version may carry a short prefix.
+        install::pad_prefixes(&custom);
+        std::fs::canonicalize(&custom)?.join(steam::padded_name(&name))
     } else {
-        stash_canonical.join(&name)
+        std::fs::canonicalize(&stash)?.join(&name)
     };
     if target.exists() {
         return Err(AppError::Other(
@@ -452,35 +532,17 @@ pub async fn set_mod_enabled(
         ));
     }
 
-    install::move_entry(&source_canonical, &target)?;
+    install::move_entry(&source.path, &target)?;
     Ok(steam::path_string(steam::tidy_path(&target)))
 }
 
 #[tauri::command]
 pub async fn uninstall_mod(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
-    let custom = current_custom(&state)?;
-    let stash = state.data_dir.join("stash");
-
-    let source = PathBuf::from(&path);
-    let source_canonical = std::fs::canonicalize(&source)
-        .map_err(|_| AppError::NotFound(format!("{path} no longer exists")))?;
-    let custom_canonical = std::fs::canonicalize(&custom).ok();
-    let stash_canonical = std::fs::canonicalize(&stash).ok();
-
-    let allowed = [custom_canonical, stash_canonical]
-        .into_iter()
-        .flatten()
-        .any(|root| source_canonical.starts_with(&root) && source_canonical != root);
-    if !allowed {
-        return Err(AppError::InvalidInput(
-            "refusing to delete a path outside tf/custom".to_string(),
-        ));
-    }
-
-    if source_canonical.is_dir() {
-        std::fs::remove_dir_all(&source_canonical)?;
+    let source = owned_mod(&state, &path)?.path;
+    if source.is_dir() {
+        std::fs::remove_dir_all(&source)?;
     } else {
-        std::fs::remove_file(&source_canonical)?;
+        std::fs::remove_file(&source)?;
     }
     Ok(())
 }
@@ -548,19 +610,24 @@ pub async fn search(
     Ok(result)
 }
 
+fn detail_key(section: &str, id: i64) -> String {
+    format!("detail:v1:{section}:{id}")
+}
+
 /// Mod detail behind the on-disk cache — shared by the detail view and the
 /// update sweep so both benefit from the same hourly cache.
 async fn cached_detail(
     state: &AppState,
     section: &str,
     id: i64,
+    fresh: bool,
 ) -> Result<ModDetail, AppError> {
     if id <= 0 {
         return Err(AppError::InvalidInput("invalid mod id".into()));
     }
-    let key = format!("detail:v1:{section}:{id}");
+    let key = detail_key(section, id);
 
-    if let Some(body) = state.db.cache_get(&key) {
+    if let Some(body) = state.db.cache_get(&key).filter(|_| !fresh) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
             if let Some(detail) = models::parse_detail(&value, section, id) {
                 return Ok(detail);
@@ -582,7 +649,7 @@ pub async fn mod_detail(
     section: String,
     id: i64,
 ) -> Result<ModDetail, AppError> {
-    cached_detail(&state, &section, id).await
+    cached_detail(&state, &section, id, false).await
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -599,18 +666,21 @@ pub struct InstalledUpdate {
 
 /// Sweep every managed mod and report the ones whose upload changed.
 ///
-/// One detail request per mod, served from the hourly cache when the user has
-/// already looked at the mod. A mod that fails to load is skipped rather than
+/// One detail request per mod, served from the hourly cache unless `fresh`. A mod that fails to load is skipped rather than
 /// failing the whole sweep.
 #[tauri::command]
 pub async fn check_updates(
     state: State<'_, AppState>,
+    fresh: Option<bool>,
 ) -> Result<Vec<InstalledUpdate>, AppError> {
     let custom = current_custom(&state)?;
     let mut found = Vec::new();
 
-    for item in updates::managed_mods(Path::new(&custom)) {
-        let Ok(detail) = cached_detail(&state, &item.section, item.mod_id).await else {
+    let mut mods = updates::managed_mods(&custom);
+    mods.extend(updates::managed_mods(&state.data_dir.join("stash")));
+    let fresh = fresh.unwrap_or(false);
+    for item in mods {
+        let Ok(detail) = cached_detail(&state, &item.section, item.mod_id, fresh).await else {
             continue;
         };
         if let Some(candidate) = updates::check(item.file_id, item.md5.as_deref(), &detail.files) {
@@ -637,13 +707,16 @@ pub async fn update_mod(
     path: String,
     file_id: i64,
 ) -> Result<InstallReport, AppError> {
-    let custom = current_custom(&state)?;
-    let item = updates::read_manifest_at(Path::new(&path))?;
+    let target = owned_mod(&state, &path)?.path;
+    let item = updates::read_manifest_at(&target)?;
+    // Updating in place also works for a disabled mod sitting in the stash.
+    let root = target.parent().unwrap_or(&target).to_path_buf();
+    let key = detail_key(&item.section, item.mod_id);
 
-    install::update(
+    let report = install::update(
         &app,
         &state.gb,
-        Path::new(&custom),
+        &root,
         install::UpdateRequest {
             job_id,
             section: item.section,
@@ -652,7 +725,13 @@ pub async fn update_mod(
             folder_name: item.folder,
         },
     )
-    .await
+    .await?;
+    // The cached listing predates this file and would flag the update again.
+    state.db.cache_remove(&key);
+    Ok(InstallReport {
+        path: steam::path_string(steam::tidy_path(Path::new(&report.path))),
+        ..report
+    })
 }
 
 #[tauri::command]

@@ -1,7 +1,9 @@
 # ModFortress — Handoff
 
+> Development notes from the early versions, kept for the GameBanana and engine research. The UI described here
+> (Locker, Installed, Topbar) has since been replaced; see the [README](README.md) for the current state.
+
 **Date:** session 3
-**Working dir:** `C:/Users/Sonny Taylor/Projects/ModFortress`
 
 ---
 

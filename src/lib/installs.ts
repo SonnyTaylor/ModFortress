@@ -2,7 +2,8 @@ import { useSyncExternalStore } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { api } from "./api";
-import type { InstallPhase, InstallProgress } from "./types";
+import { refreshLibrary } from "./library";
+import type { InstallPhase, InstallProgress, InstallReport } from "./types";
 
 export interface InstallJob {
   id: string;
@@ -45,15 +46,16 @@ async function ensureProgressListener() {
   });
 }
 
-export async function startInstall(
+/** Run one install with an entry in the tray. Never throws: the tray shows errors. */
+async function runJob(
+  prefix: string,
   name: string,
-  section: string,
   modId: number,
-  fileId: number,
-): Promise<void> {
+  work: (jobId: string) => Promise<InstallReport>,
+): Promise<boolean> {
   await ensureProgressListener();
 
-  const id = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = newJobId(prefix);
   jobs = [
     {
       id,
@@ -71,7 +73,7 @@ export async function startInstall(
   notify();
 
   try {
-    const report = await api.installMod(id, section, modId, fileId);
+    const report = await work(id);
     patch(id, {
       phase: "done",
       finishedAt: Date.now(),
@@ -81,13 +83,16 @@ export async function startInstall(
       total: report.bytes,
     });
     // Successful installs dismiss themselves; failures stay until dismissed.
-    window.setTimeout(() => dismissJob(id), 8000);
+    window.setTimeout(() => dismissJob(id), 6000);
+    await refreshLibrary();
+    return true;
   } catch (err) {
     patch(id, {
       phase: "error",
       finishedAt: Date.now(),
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -100,144 +105,23 @@ export function dismissJob(id: string) {
   notify();
 }
 
-/**
- * Import an archive the user dropped onto the window. Same tray and phases as a
- * download, minus the network.
- */
-export async function startLocalImport(name: string, path: string): Promise<void> {
-  await ensureProgressListener();
-
-  const id = newJobId("local");
-  jobs = [
-    {
-      id,
-      modId: 0,
-      name,
-      phase: "queued",
-      received: 0,
-      total: 0,
-      message: null,
-      startedAt: Date.now(),
-      finishedAt: null,
-    },
-    ...jobs,
-  ];
-  notify();
-
-  try {
-    const report = await api.importLocalArchive(id, path);
-    patch(id, {
-      phase: "done",
-      finishedAt: Date.now(),
-      folderName: report.folderName,
-      path: report.path,
-      received: report.bytes,
-      total: report.bytes,
-    });
-    window.setTimeout(() => dismissJob(id), 8000);
-  } catch (err) {
-    patch(id, {
-      phase: "error",
-      finishedAt: Date.now(),
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+export function startInstall(name: string, section: string, modId: number, fileId: number) {
+  return runJob("job", name, modId, (id) => api.installMod(id, section, modId, fileId));
 }
 
-/**
- * Install or update mastercomfig. Same tray as a mod install; the backend
- * downloads the release archive and lays out the cfg tree.
- */
-export async function startMastercomfigInstall(
-  name: string,
-  preset: string,
-  addons: string[],
-): Promise<void> {
-  await ensureProgressListener();
-
-  const id = newJobId("comfig");
-  jobs = [
-    {
-      id,
-      modId: 0,
-      name,
-      phase: "queued",
-      received: 0,
-      total: 0,
-      message: null,
-      startedAt: Date.now(),
-      finishedAt: null,
-    },
-    ...jobs,
-  ];
-  notify();
-
-  try {
-    const report = await api.installMastercomfig(id, preset, addons);
-    patch(id, {
-      phase: "done",
-      finishedAt: Date.now(),
-      folderName: report.folderName,
-      path: report.path,
-      received: report.bytes,
-      total: report.bytes,
-    });
-    window.setTimeout(() => dismissJob(id), 8000);
-  } catch (err) {
-    patch(id, {
-      phase: "error",
-      finishedAt: Date.now(),
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+/** Import an archive the user dropped onto the window. */
+export function startLocalImport(name: string, path: string) {
+  return runJob("local", name, 0, (id) => api.importLocalArchive(id, path));
 }
 
-/**
- * Replace an installed mod with a newer GameBanana upload. The backend keeps the
- * folder name, so the load order and enabled state survive the swap.
- */
-export async function startModUpdate(
-  name: string,
-  path: string,
-  fileId: number,
-): Promise<void> {
-  await ensureProgressListener();
+/** Install mastercomfig, or replace the installed copy. */
+export function startMastercomfigInstall(name: string, preset: string, addons: string[]) {
+  return runJob("comfig", name, 0, (id) => api.installMastercomfig(id, preset, addons));
+}
 
-  const id = newJobId("update");
-  jobs = [
-    {
-      id,
-      modId: 0,
-      name,
-      phase: "queued",
-      received: 0,
-      total: 0,
-      message: null,
-      startedAt: Date.now(),
-      finishedAt: null,
-    },
-    ...jobs,
-  ];
-  notify();
-
-  try {
-    const report = await api.updateMod(id, path, fileId);
-    patch(id, {
-      phase: "done",
-      finishedAt: Date.now(),
-      folderName: report.folderName,
-      path: report.path,
-      received: report.bytes,
-      total: report.bytes,
-    });
-    window.setTimeout(() => dismissJob(id), 8000);
-  } catch (err) {
-    patch(id, {
-      phase: "error",
-      finishedAt: Date.now(),
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+/** Replace a mod with a newer upload, keeping its place and enabled state. */
+export function startModUpdate(name: string, modId: number, path: string, fileId: number) {
+  return runJob("update", name, modId, (id) => api.updateMod(id, path, fileId));
 }
 
 /** Surface a rejected drop in the tray instead of inventing a second toast system. */

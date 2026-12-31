@@ -6,6 +6,7 @@ mod gamebanana;
 mod install;
 mod mastercomfig;
 mod models;
+mod mount;
 mod profiles;
 mod scheme;
 mod settings;
@@ -38,8 +39,19 @@ pub struct AppState {
     pub pending_deep_links: Mutex<Vec<deeplink::DeepLink>>,
 }
 
+/// `MODFORTRESS_DATA_DIR` runs a separate, disposable copy of the app: its own
+/// settings, stash and single-instance lock, and no `modfortress://` takeover.
+fn data_dir_override() -> Option<PathBuf> {
+    std::env::var_os("MODFORTRESS_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Mirrors what Tauri resolves for `app.path().app_data_dir()`.
 fn app_data_hint() -> PathBuf {
+    if let Some(dir) = data_dir_override() {
+        return dir;
+    }
     #[cfg(windows)]
     if let Some(base) = std::env::var_os("APPDATA") {
         return PathBuf::from(base).join(APP_IDENTIFIER);
@@ -77,10 +89,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
-            let data_dir = app.path().app_data_dir()?;
+            let data_dir = match data_dir_override() {
+                Some(dir) => dir,
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&data_dir)?;
 
             let settings = settings::Settings::load(&data_dir);
+            install::recover_interrupted(&data_dir.join("stash"));
+            if let Some(custom) = steam::Tf2State::detect(settings.tf2_path.as_deref()).custom_path {
+                install::recover_interrupted(std::path::Path::new(&custom));
+            }
             let db_path = data_dir.join("catalog.db");
             let db = db::Db::open(&db_path)?;
             let gb = gamebanana::GameBanana::new(settings.proxy.clone())?;
@@ -96,7 +115,7 @@ pub fn run() {
 
             // Register `modfortress://` so GameBanana's one-click button can reach us.
             // HKCU needs no elevation; a failure here must not stop the app starting.
-            if let Ok(exe) = std::env::current_exe() {
+            if let (None, Ok(exe)) = (data_dir_override(), std::env::current_exe()) {
                 if let Err(err) = scheme::register(&exe) {
                     eprintln!("could not register the modfortress:// scheme: {err}");
                 }
@@ -133,6 +152,9 @@ pub fn run() {
             commands::install_mod,
             commands::import_local_archive,
             commands::set_mod_enabled,
+            commands::set_active_vpks,
+            commands::repair_mods,
+            commands::open_folder,
             commands::uninstall_mod,
             commands::mod_conflicts,
             commands::set_mod_order,

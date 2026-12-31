@@ -62,6 +62,13 @@ pub struct InstalledEntry {
     /// Number of files this mod shares with other enabled mods.
     #[serde(default)]
     pub conflict_count: usize,
+    /// VPKs shipped inside the mod's folder.
+    #[serde(default)]
+    pub vpks: Vec<String>,
+    /// The ones unpacked so the game can see them. Empty while `vpks` is not
+    /// means the mod does nothing in game.
+    #[serde(default)]
+    pub active_vpks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,15 +181,35 @@ pub fn tidy_path(path: &Path) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-/// Folder name without the numeric load-order prefix (`10_`, `20_`, …).
-pub fn base_name(folder: &str) -> String {
-    let digits = folder.trim_start_matches(|ch: char| ch.is_ascii_digit());
-    if digits.len() != folder.len() {
-        if let Some(rest) = digits.strip_prefix('_') {
-            return rest.to_string();
-        }
+/// Width every load-order prefix is padded to.
+///
+/// The engine sorts names as text, so `100_` would mount before `20_`. Equal
+/// widths make text order and numeric order the same thing.
+pub const PREFIX_WIDTH: usize = 3;
+
+/// Split `10_my-mod` into its load-order number and the rest.
+pub fn split_prefix(folder: &str) -> Option<(u32, &str)> {
+    let (digits, rest) = folder.split_once('_')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
-    folder.to_string()
+    Some((digits.parse().ok()?, rest))
+}
+
+/// Folder name without the numeric load-order prefix (`010_`, `020_`, …).
+pub fn base_name(folder: &str) -> String {
+    split_prefix(folder)
+        .map(|(_, rest)| rest)
+        .unwrap_or(folder)
+        .to_string()
+}
+
+/// The same name with its prefix padded to [`PREFIX_WIDTH`].
+pub fn padded_name(folder: &str) -> String {
+    match split_prefix(folder) {
+        Some((order, rest)) => format!("{order:0width$}_{rest}", width = PREFIX_WIDTH),
+        None => folder.to_string(),
+    }
 }
 
 fn normalize_game_root(raw: &str) -> Option<PathBuf> {
@@ -406,6 +433,8 @@ fn scan_entries(root: &Path, enabled: bool) -> Result<Vec<InstalledEntry>, std::
                 size_bytes: Some(dir_size(&path, 0)),
                 modified,
                 conflict_count: 0,
+                vpks: crate::mount::list_vpks(&path),
+                active_vpks: crate::mount::active_vpks(&path),
             });
         } else if metadata.is_file()
             && path
@@ -424,6 +453,8 @@ fn scan_entries(root: &Path, enabled: bool) -> Result<Vec<InstalledEntry>, std::
                 size_bytes: Some(metadata.len()),
                 modified,
                 conflict_count: 0,
+                vpks: Vec::new(),
+                active_vpks: Vec::new(),
             });
         }
     }
@@ -452,6 +483,17 @@ fn read_manifest(dir: &Path) -> Option<ManifestSummary> {
     })
 }
 
+/// Can this file clash with another mod's?
+///
+/// Readmes, manifests and archives sitting at the top of a mod folder are never
+/// looked up by the game, and TF2 writes a `sound/sound.cache` into every folder.
+fn is_game_file(relative: &str) -> bool {
+    if relative.ends_with(".cache") {
+        return false;
+    }
+    relative.contains('/') || relative.ends_with(".cfg")
+}
+
 /// Every file path this mod contributes (lowercased, forward slashes).
 pub fn list_mod_files(entry: &InstalledEntry) -> Vec<String> {
     let path = Path::new(&entry.path);
@@ -470,7 +512,7 @@ pub fn list_mod_files(entry: &InstalledEntry) -> Vec<String> {
 /// Cheap change detector for the file index.
 pub fn mod_signature(entry: &InstalledEntry) -> String {
     format!(
-        "{}:{}:{}",
+        "v2:{}:{}:{}",
         entry.kind,
         entry.size_bytes.unwrap_or(0),
         entry.modified.unwrap_or(0)
@@ -494,15 +536,11 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, budget: &mut usize
             walk_files(root, &path, out, budget, depth + 1);
             continue;
         }
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("manifest.json")
-        {
-            continue;
-        }
         if let Ok(relative) = path.strip_prefix(root) {
-            out.push(relative.to_string_lossy().replace('\\', "/").to_ascii_lowercase());
+            let relative = relative.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            if is_game_file(&relative) {
+                out.push(relative);
+            }
         }
     }
 }
@@ -556,6 +594,15 @@ pub fn detect_classes(path: &Path, name: &str, kind: &str) -> Vec<String> {
     found.into_iter().collect()
 }
 
+/// The game's own files call the Demoman `demo`.
+fn model_name(class: &str) -> &str {
+    if class == "demoman" {
+        "demo"
+    } else {
+        class
+    }
+}
+
 fn scan_folder_classes(root: &Path, found: &mut BTreeSet<String>, budget: &mut usize) {
     if *budget == 0 {
         return;
@@ -576,9 +623,7 @@ fn scan_folder_classes(root: &Path, found: &mut BTreeSet<String>, budget: &mut u
             path.to_string_lossy().replace('\\', "/").to_ascii_lowercase()
         );
         for class in CLASS_NAMES {
-            if normalized.contains(&format!("/player/{class}"))
-                || normalized.contains(&format!("/player/{class}."))
-            {
+            if normalized.contains(&format!("/player/{}", model_name(class))) {
                 found.insert(class.to_string());
             }
         }
@@ -602,7 +647,7 @@ fn scan_vpk_classes(path: &Path, found: &mut BTreeSet<String>) {
     let bytes = &buffer[..read];
 
     for class in CLASS_NAMES {
-        let needle = format!("player/{class}");
+        let needle = format!("player/{}", model_name(class));
         if bytes
             .windows(needle.len())
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
@@ -634,6 +679,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pads_prefixes_so_text_order_is_numeric_order() {
+        assert_eq!(padded_name("10_hud"), "010_hud");
+        assert_eq!(padded_name("100_hud"), "100_hud");
+        assert_eq!(padded_name("my_hud"), "my_hud");
+        assert_eq!(padded_name("2fort_fix"), "2fort_fix");
+        assert_eq!(base_name("010_hud"), "hud");
+        assert_eq!(base_name("_hud"), "_hud");
+        assert!(padded_name("20_a") < padded_name("100_b"));
+    }
+
+    #[test]
+    fn only_counts_files_the_game_would_load() {
+        assert!(is_game_file("materials/skin.vmt"));
+        assert!(is_game_file("dxsupport_override.cfg"));
+        assert!(!is_game_file("readme.txt"));
+        assert!(!is_game_file("manifest.json"));
+        assert!(!is_game_file("sound/sound.cache"));
     }
 
     #[test]

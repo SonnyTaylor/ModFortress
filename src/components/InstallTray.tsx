@@ -1,86 +1,66 @@
-import { cn, formatBytes } from "../lib/format";
+import { formatBytes } from "../lib/format";
 import { dismissJob, useInstalls, type InstallJob } from "../lib/installs";
+import { dismissToast, useToasts } from "../lib/toast";
 import { CloseIcon } from "./icons";
-import { Spinner } from "./ui";
 
-const PHASE_LABEL: Record<InstallJob["phase"], string> = {
-  queued: "Starting…",
+const PHASES: Record<InstallJob["phase"], string> = {
+  queued: "Starting",
   downloading: "Downloading",
-  verifying: "Verifying checksum",
-  extracting: "Extracting archive",
-  installing: "Installing into tf/custom",
-  done: "Installed",
-  error: "Install failed",
+  verifying: "Checking the download",
+  extracting: "Unpacking",
+  installing: "Installing",
+  done: "Installed. It loads next time you start TF2.",
+  error: "Not installed",
 };
 
-function JobCard({ job }: { job: InstallJob }) {
-  const active = job.phase !== "done" && job.phase !== "error";
-  const percent =
-    job.total > 0 ? Math.min(100, Math.max(2, (job.received / job.total) * 100)) : null;
-
+function Card({ bad, onClose, children }: { bad: boolean; onClose?: () => void; children: React.ReactNode }) {
   return (
-    <div className="pointer-events-auto rounded-xl border border-white/10 bg-ink-850/95 shadow-xl shadow-black/40 backdrop-blur">
-      <div className="flex items-start gap-2 px-3 pt-2.5">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[12px] font-medium text-zinc-100">{job.name}</p>
-          <p
-            className={cn(
-              "mt-0.5 text-[10.5px]",
-              job.phase === "error" ? "text-red-300" : "text-zinc-500",
-            )}
-          >
-            {PHASE_LABEL[job.phase]}
-            {job.phase === "downloading" && job.total > 0
-              ? ` · ${formatBytes(job.received)} / ${formatBytes(job.total)}`
-              : ""}
-            {job.phase === "done" && job.folderName ? ` · ${job.folderName}` : ""}
-          </p>
-        </div>
-        {active ? (
-          <Spinner className="mt-0.5 h-3.5 w-3.5" />
-        ) : (
-          <button
-            type="button"
-            onClick={() => dismissJob(job.id)}
-            className="rounded p-0.5 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
-            aria-label="Dismiss"
-          >
-            <CloseIcon className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-
-      <div className="px-3 pb-2.5 pt-2">
-        {job.phase === "error" ? (
-          <p className="max-h-16 overflow-y-auto rounded-md bg-red-500/10 px-2 py-1.5 text-[10.5px] leading-relaxed text-red-200">
-            {job.error}
-          </p>
-        ) : (
-          <div className="h-1.5 overflow-hidden rounded-full bg-white/8">
-            <div
-              className={cn(
-                "h-full rounded-full transition-all duration-200",
-                job.phase === "done" ? "bg-emerald-400" : "bg-ember-500",
-                active && percent == null && "w-1/3 animate-pulse",
-              )}
-              style={percent != null ? { width: `${percent}%` } : undefined}
-            />
-          </div>
-        )}
-      </div>
+    <div
+      role={bad ? "alert" : "status"}
+      className={`pointer-events-auto flex items-start gap-3 rounded-[6px] border-2 bg-well px-4 py-3 shadow-2xl ${
+        bad ? "border-broken" : "border-tan"
+      }`}
+    >
+      <div className="min-w-0 flex-1">{children}</div>
+      {onClose && (
+        <button type="button" onClick={onClose} aria-label="Dismiss" className="rounded p-0.5 text-muted hover:text-cream">
+          <CloseIcon className="h-4 w-4" />
+        </button>
+      )}
     </div>
   );
 }
 
+/** Installs in progress and short messages, bottom right. */
 export default function InstallTray() {
   const jobs = useInstalls();
-  if (jobs.length === 0) return null;
+  const toasts = useToasts();
 
   return (
-    <div className="pointer-events-none fixed bottom-4 left-1/2 z-[60] flex w-[360px] -translate-x-1/2 flex-col gap-2">
-      {jobs.slice(0, 3).map((job) => (
-        <JobCard key={job.id} job={job} />
+    <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex w-[360px] flex-col gap-2">
+      {toasts.map((toast) => (
+        <Card key={toast.id} bad={toast.bad} onClose={() => dismissToast(toast.id)}>
+          <p className="max-h-40 overflow-y-auto whitespace-pre-line break-words">{toast.message}</p>
+        </Card>
       ))}
+      {jobs.slice(0, 4).map((job) => {
+        const active = job.phase !== "done" && job.phase !== "error";
+        const percent = job.total > 0 ? Math.min(100, (job.received / job.total) * 100) : 0;
+        return (
+          <Card key={job.id} bad={job.phase === "error"} onClose={active ? undefined : () => dismissJob(job.id)}>
+            <p className="truncate font-semibold">{job.name}</p>
+            <p className="max-h-32 overflow-y-auto break-words text-[13px] text-muted">
+              {job.phase === "error" ? job.error : PHASES[job.phase]}
+              {job.phase === "downloading" && job.total > 0 && ` ${formatBytes(job.received)} of ${formatBytes(job.total)}`}
+            </p>
+            {active && (
+              <div className="mt-2 h-2 overflow-hidden rounded-[3px] bg-slot">
+                <div className="h-full bg-unique transition-[width]" style={{ width: `${percent}%` }} />
+              </div>
+            )}
+          </Card>
+        );
+      })}
     </div>
   );
 }

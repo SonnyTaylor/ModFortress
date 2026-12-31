@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use tauri::{AppHandle, Emitter};
 use crate::error::AppError;
 use crate::gamebanana::{self, GameBanana};
 use crate::models;
+use crate::mount;
 use crate::steam;
 use crate::util;
 
@@ -23,6 +25,15 @@ const ENGINE_DIRS: [&str; 10] = [
     "materials", "models", "sound", "resource", "scripts", "particles", "maps", "scenes", "cfg",
     "bin",
 ];
+
+/// Names used while a folder is mid-operation: `<marker><original name>`. The
+/// original name is kept so [`recover_interrupted`] can undo a crash.
+const RETIRED_MARK: &str = ".mf-retired~";
+const REORDER_MARK: &str = ".mf-reorder~";
+const MOVING_MARK: &str = ".mf-moving~";
+
+/// Two downloads finishing together must not pick the same folder.
+static PLACING: Mutex<()> = Mutex::new(());
 
 const JUNK: [&str; 5] = ["__MACOSX", ".DS_Store", "Thumbs.db", "desktop.ini", ".git"];
 
@@ -295,29 +306,15 @@ async fn run_update(
         }
     };
 
-    // Move the current payload aside, put the new one in its place, then drop
-    // the old copy. Any failure after the rename restores the original.
-    let retired = custom_dir.join(".mf-update-retired");
-    let _ = fs::remove_dir_all(&retired);
-    fs::rename(&target, &retired)?;
-
-    let placed = install_payload(
+    let placed = replace_payload(
         custom_dir,
+        &request.folder_name,
+        &request.folder_name,
         &fetched.payload,
         &fetched.meta,
-        Some(&request.folder_name),
     );
-    let (folder_name, new_target) = match placed {
-        Ok(placed) => placed,
-        Err(err) => {
-            let _ = fs::rename(&retired, &target);
-            let _ = fs::remove_dir_all(&staging);
-            return Err(err);
-        }
-    };
-
-    let _ = fs::remove_dir_all(&retired);
     let _ = fs::remove_dir_all(&staging);
+    let (folder_name, new_target) = placed?;
     emit(app, &request.job_id, "done", fetched.bytes, fetched.bytes, None);
 
     Ok(InstallReport {
@@ -328,6 +325,45 @@ async fn run_update(
         mod_id: request.mod_id,
         mod_name: fetched.meta.mod_name,
     })
+}
+
+/// Swap an installed mod's folder for a new payload, undoing it on failure.
+///
+/// The VPK variants the user had chosen carry over when the new upload still
+/// ships them.
+pub(crate) fn replace_payload(
+    custom_dir: &Path,
+    old_name: &str,
+    new_name: &str,
+    payload: &Payload,
+    meta: &InstallMeta,
+) -> Result<(String, PathBuf), AppError> {
+    let current = custom_dir.join(old_name);
+    if !current.is_dir() {
+        return Err(AppError::NotFound(format!("{old_name} is no longer installed")));
+    }
+    let chosen = mount::active_vpks(&current);
+    let retired = custom_dir.join(format!("{RETIRED_MARK}{old_name}"));
+    let _ = fs::remove_dir_all(&retired);
+    fs::rename(&current, &retired)?;
+
+    match install_payload(custom_dir, payload, meta, Some(new_name)) {
+        Ok((name, target)) => {
+            let available = mount::list_vpks(&target);
+            if !chosen.is_empty()
+                && chosen != mount::active_vpks(&target)
+                && chosen.iter().all(|vpk| available.contains(vpk))
+            {
+                mount::activate(&target, &chosen)?;
+            }
+            let _ = fs::remove_dir_all(&retired);
+            Ok((name, target))
+        }
+        Err(err) => {
+            fs::rename(&retired, &current)?;
+            Err(err)
+        }
+    }
 }
 
 /// Install a local archive (dropped onto the window) through the same extraction
@@ -487,6 +523,7 @@ fn install_payload(
     meta: &InstallMeta,
     forced_name: Option<&str>,
 ) -> Result<(String, PathBuf), AppError> {
+    let _placing = PLACING.lock().unwrap_or_else(|err| err.into_inner());
     let slug = slugify(&meta.mod_name);
     let (prefix, folder_name, target) = match forced_name {
         Some(name) => {
@@ -497,33 +534,50 @@ fn install_payload(
                 )));
             }
             // Keep the order prefix the folder already carries.
-            let prefix = name
-                .split_once('_')
-                .and_then(|(head, _)| head.parse::<u32>().ok())
+            let prefix = steam::split_prefix(name)
+                .map(|(order, _)| order)
                 .unwrap_or_else(|| next_order_prefix(custom_dir));
             (prefix, name.to_string(), target)
         }
         None => {
+            // A new mod goes last, which only works if every prefix sorts alike.
+            pad_prefixes(custom_dir);
             let prefix = next_order_prefix(custom_dir);
-            let mut folder_name = format!("{prefix:02}_{slug}");
+            let mut folder_name = steam::padded_name(&format!("{prefix}_{slug}"));
             let mut target = custom_dir.join(&folder_name);
             let mut duplicate = 2;
             while target.exists() {
-                folder_name = format!("{prefix:02}_{slug}-{duplicate}");
+                folder_name = steam::padded_name(&format!("{prefix}_{slug}-{duplicate}"));
                 target = custom_dir.join(&folder_name);
                 duplicate += 1;
             }
             (prefix, folder_name, target)
         }
     };
-    fs::create_dir_all(&target)?;
+    if let Err(err) = fill_folder(&target, &slug, prefix, payload, meta) {
+        // Half a mod is worse than none: the game would mount it.
+        let _ = fs::remove_dir_all(&target);
+        return Err(err);
+    }
+    Ok((folder_name, target))
+}
+
+fn fill_folder(
+    target: &Path,
+    slug: &str,
+    prefix: u32,
+    payload: &Payload,
+    meta: &InstallMeta,
+) -> Result<(), AppError> {
+    fs::create_dir_all(target)?;
 
     if let Some(single) = payload.single_file.as_ref() {
         let name = format!("{}.vpk", slug);
         fs::copy(single, target.join(name))?;
     } else {
-        copy_dir_all(&payload.root, &target)?;
+        copy_dir_all(&payload.root, target)?;
     }
+    mount::activate_default(target)?;
 
     let manifest = Manifest {
         schema: 1,
@@ -538,7 +592,7 @@ fn install_payload(
         category_id: meta.category_id,
         category_name: meta.category_name.clone(),
         thumbnail: meta.thumbnail.clone(),
-        classes: steam::detect_classes(&target, &meta.mod_name, "folder"),
+        classes: steam::detect_classes(target, &meta.mod_name, "folder"),
         installed_at: util::now_unix(),
         order: prefix,
         kind: payload.kind.clone(),
@@ -549,8 +603,7 @@ fn install_payload(
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|err| AppError::Other(format!("could not write manifest: {err}")))?;
     fs::write(target.join("manifest.json"), manifest_json)?;
-
-    Ok((folder_name, target))
+    Ok(())
 }
 
 pub(crate) fn emit(app: &AppHandle, job_id: &str, phase: &str, received: u64, total: u64, message: Option<String>) {
@@ -823,7 +876,8 @@ fn meaningful_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(crate) fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), AppError> {    fs::create_dir_all(destination)?;
+pub(crate) fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -841,79 +895,167 @@ pub(crate) fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), AppE
     Ok(())
 }
 
+/// Move a mod between `tf/custom` and the stash.
+///
+/// Either the whole mod moves or nothing does. Across drives that takes a copy,
+/// so the source is renamed first: if the game or an editor has a file open, that
+/// fails straight away instead of leaving half a mod on each side.
 pub fn move_entry(source: &Path, destination: &Path) -> Result<(), AppError> {
-    if fs::rename(source, destination).is_ok() {
-        return Ok(());
+    let blocked = |err: std::io::Error| {
+        AppError::Io(format!(
+            "could not move {}: {err}. Close Team Fortress 2 and anything using the folder, then try again",
+            source.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    };
+    match fs::rename(source, destination) {
+        Ok(()) => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {}
+        Err(err) => return Err(blocked(err)),
     }
-    // Cross-volume move: copy then delete the source.
-    if source.is_dir() {
-        copy_dir_all(source, destination)?;
-        fs::remove_dir_all(source)?;
+
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    let holding = source.with_file_name(format!("{MOVING_MARK}{name}"));
+    fs::rename(source, &holding).map_err(blocked)?;
+
+    let is_dir = holding.is_dir();
+    let copied = if is_dir {
+        copy_dir_all(&holding, destination)
     } else {
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(source, destination)?;
-        fs::remove_file(source)?;
+        fs::copy(&holding, destination).map(|_| ()).map_err(AppError::from)
+    };
+    if let Err(err) = copied {
+        let _ = if is_dir {
+            fs::remove_dir_all(destination)
+        } else {
+            fs::remove_file(destination)
+        };
+        fs::rename(&holding, source)?;
+        return Err(err);
     }
+    let _ = if is_dir {
+        fs::remove_dir_all(&holding)
+    } else {
+        fs::remove_file(&holding)
+    };
     Ok(())
 }
 
-/// Rename the given entries in the given order to `10_`, `20_`, … prefixes.
-/// Two-phase temp renames make swaps safe.
-pub fn apply_order(custom_dir: &Path, ordered: &[PathBuf]) -> Result<Vec<String>, AppError> {
-    if ordered.is_empty() {
-        return Ok(Vec::new());
+/// Undo whatever a crash interrupted, so no mod is left under a hidden name.
+pub fn recover_interrupted(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let hidden = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if let Some(name) = hidden.strip_prefix(RETIRED_MARK) {
+            let current = dir.join(name);
+            // The manifest is written last, so it marks a finished replacement.
+            if current.join("manifest.json").is_file() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_dir_all(&current);
+                let _ = fs::rename(&path, &current);
+            }
+        } else if let Some(name) = hidden
+            .strip_prefix(REORDER_MARK)
+            .or_else(|| hidden.strip_prefix(MOVING_MARK))
+        {
+            let original = dir.join(name);
+            if !original.exists() {
+                let _ = fs::rename(&path, &original);
+            }
+        }
     }
+}
 
-    let mut items: Vec<(PathBuf, String)> = Vec::new();
-    for path in ordered {
+/// Pad every load-order prefix to the same width. Returns how many changed.
+pub fn pad_prefixes(custom_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(custom_dir) else {
+        return 0;
+    };
+    let names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names
+        .into_iter()
+        .filter(|name| {
+            let padded = steam::padded_name(name);
+            let target = custom_dir.join(&padded);
+            padded != *name
+                && !target.exists()
+                && fs::rename(custom_dir.join(name), target).is_ok()
+        })
+        .count()
+}
+
+/// Rename the given entries in the given order to `010_`, `020_`, … prefixes.
+/// Two-phase renames make swaps safe, and any failure puts every name back.
+pub fn apply_order(custom_dir: &Path, ordered: &[PathBuf]) -> Result<Vec<String>, AppError> {
+    let step = if ordered.len() > 99 { 1 } else { 10 };
+    let mut plan: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
+    for (index, path) in ordered.iter().enumerate() {
         let name = path
             .file_name()
             .ok_or_else(|| AppError::InvalidInput("invalid mod path".to_string()))?
             .to_string_lossy()
             .to_string();
-        items.push((path.clone(), steam::base_name(&name)));
-    }
-
-    let mut temps: Vec<PathBuf> = Vec::new();
-    for (index, (path, _)) in items.iter().enumerate() {
-        let temp = custom_dir.join(format!(".mf-reorder-{index}"));
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-        fs::rename(path, &temp)?;
-        temps.push(temp);
-    }
-
-    let mut result = Vec::new();
-    for (index, ((_, base), temp)) in items.into_iter().zip(temps).enumerate() {
-        let prefix = 10 + (index as u32) * 10;
+        let base = steam::base_name(&name);
         let base = if base.is_empty() { "mod".to_string() } else { base };
-        let target = custom_dir.join(format!("{prefix:02}_{base}"));
-        fs::rename(&temp, &target)?;
-        result.push(steam::path_string(steam::tidy_path(&target)));
+        let prefix = (index as u32 + 1) * step;
+        plan.push((
+            path.clone(),
+            custom_dir.join(format!("{REORDER_MARK}{name}")),
+            custom_dir.join(steam::padded_name(&format!("{prefix}_{base}"))),
+        ));
     }
 
-    Ok(result)
+    let mut done: Vec<(&Path, &Path)> = Vec::new();
+    let first = plan.iter().map(|(from, temp, _)| (from.as_path(), temp.as_path()));
+    let second = plan.iter().map(|(_, temp, to)| (temp.as_path(), to.as_path()));
+    for (from, to) in first.chain(second) {
+        let result = if to.exists() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} already exists", to.display()),
+            ))
+        } else {
+            fs::rename(from, to)
+        };
+        if let Err(err) = result {
+            for (from, to) in done.into_iter().rev() {
+                let _ = fs::rename(to, from);
+            }
+            return Err(AppError::Io(format!("could not change the load order: {err}")));
+        }
+        done.push((from, to));
+    }
+
+    Ok(plan
+        .iter()
+        .map(|(_, _, to)| steam::path_string(steam::tidy_path(to)))
+        .collect())
 }
 
 fn next_order_prefix(custom_dir: &Path) -> u32 {
-    let mut max = 0u32;
-    if let Ok(entries) = fs::read_dir(custom_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if let Some((prefix, _)) = name.split_once('_') {
-                if let Ok(value) = prefix.parse::<u32>() {
-                    max = max.max(value);
-                }
-            }
-        }
-    }
-    if max == 0 {
-        10
-    } else {
+    let max = fs::read_dir(custom_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    steam::split_prefix(&name).map(|(order, _)| order)
+                })
+                .filter(|order| *order <= 999)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    if max + 10 <= 999 {
         max + 10
+    } else {
+        (max + 1).min(999)
     }
 }
 
@@ -1022,6 +1164,130 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    fn meta(name: &str) -> InstallMeta {
+        InstallMeta {
+            source: "local".to_string(),
+            section: "Mod".to_string(),
+            mod_id: 0,
+            mod_name: name.to_string(),
+            file_id: 0,
+            file_name: String::new(),
+            md5: None,
+            profile_url: None,
+            category_id: None,
+            category_name: None,
+            thumbnail: None,
+            version: None,
+            preset: None,
+            addons: Vec::new(),
+        }
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mf-install-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sorted_bases(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names.iter().map(|name| steam::base_name(name)).collect()
+    }
+
+    #[test]
+    fn order_survives_past_nine_mods() {
+        let custom = temp("many");
+        let want: Vec<String> = (1..=12).map(|index| format!("mod{index:02}")).collect();
+        let paths: Vec<PathBuf> = want.iter().map(|name| custom.join(name)).collect();
+        for path in &paths {
+            fs::create_dir_all(path).unwrap();
+        }
+        apply_order(&custom, &paths).unwrap();
+        assert_eq!(sorted_bases(&custom), want);
+        let _ = fs::remove_dir_all(&custom);
+    }
+
+    #[test]
+    fn pads_folders_left_by_older_versions() {
+        let custom = temp("pad");
+        for name in ["10_a", "20_b", "100_c", "unordered"] {
+            fs::create_dir_all(custom.join(name)).unwrap();
+        }
+        assert_eq!(pad_prefixes(&custom), 2);
+        assert_eq!(sorted_bases(&custom), vec!["a", "b", "c", "unordered"]);
+        let _ = fs::remove_dir_all(&custom);
+    }
+
+    #[test]
+    fn a_failed_reorder_puts_every_name_back() {
+        let custom = temp("rollback");
+        fs::create_dir_all(custom.join("010_a")).unwrap();
+        let paths = vec![custom.join("010_a"), custom.join("020_missing")];
+        assert!(apply_order(&custom, &paths).is_err());
+        assert!(custom.join("010_a").is_dir());
+        let _ = fs::remove_dir_all(&custom);
+    }
+
+    #[test]
+    fn an_installed_vpk_is_unpacked_where_the_game_looks() {
+        let root = temp("vpk-install");
+        let custom = root.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        let archive = root.join("download.bin");
+        fs::write(
+            &archive,
+            crate::vpk::tests::build_vpk_with_data(&[("mdl", "models/player", "demo", b"x")]),
+        )
+        .unwrap();
+        let payload = extract_archive(&archive, &root.join("staging")).unwrap();
+        let (_, target) = install_payload(&custom, &payload, &meta("Skin"), None).unwrap();
+        assert!(target.join("models/player/demo.mdl").is_file());
+
+        let entry = steam::scan_custom(&custom).unwrap().remove(0);
+        assert_eq!(entry.active_vpks, vec!["skin.vpk"]);
+        assert_eq!(entry.classes, vec!["demoman"]);
+        assert_eq!(steam::list_mod_files(&entry), vec!["models/player/demo.mdl"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_installed_mod_alone() {
+        let root = temp("update");
+        let custom = root.join("custom");
+        fs::create_dir_all(custom.join("010_skin")).unwrap();
+        fs::write(custom.join("010_skin/keep.txt"), b"x").unwrap();
+        let bad = root.join("bad.vpk");
+        fs::write(&bad, b"not a vpk").unwrap();
+        let payload = Payload {
+            root: root.clone(),
+            kind: "vpk".to_string(),
+            single_file: Some(bad),
+        };
+        assert!(replace_payload(&custom, "010_skin", "010_skin", &payload, &meta("Skin")).is_err());
+        assert!(custom.join("010_skin/keep.txt").is_file());
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovers_folders_a_crash_left_hidden() {
+        let custom = temp("recover");
+        fs::create_dir_all(custom.join(".mf-reorder~010_a")).unwrap();
+        fs::create_dir_all(custom.join(".mf-retired~020_b")).unwrap();
+        fs::write(custom.join(".mf-retired~020_b/keep.txt"), b"x").unwrap();
+        fs::create_dir_all(custom.join("020_b/half-written")).unwrap();
+        recover_interrupted(&custom);
+        assert!(custom.join("010_a").is_dir());
+        assert!(custom.join("020_b/keep.txt").is_file());
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&custom);
+    }
+
     #[test]
     fn installs_a_local_payload_with_a_manifest() {
         let root = std::env::temp_dir().join(format!("mf-local-{}", std::process::id()));
@@ -1055,14 +1321,14 @@ mod tests {
         };
 
         let (folder, target) = install_payload(&custom, &payload, &meta, None).unwrap();
-        assert_eq!(folder, "10_local-test-mod");
+        assert_eq!(folder, "010_local-test-mod");
         assert!(target.join("materials").join("models").join("skin.vmt").is_file());
         let manifest = fs::read_to_string(target.join("manifest.json")).unwrap();
         assert!(manifest.contains("\"source\": \"local\""));
 
         // A second archive with the same name must not clobber the first.
         let (second, _) = install_payload(&custom, &payload, &meta, None).unwrap();
-        assert_eq!(second, "20_local-test-mod");
+        assert_eq!(second, "020_local-test-mod");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1110,7 +1376,7 @@ mod tests {
             addons: Vec::new(),
         };
         let (folder, target) = install_payload(&custom, &payload, &meta, None).unwrap();
-        assert_eq!(folder, "10_fancy-hud");
+        assert_eq!(folder, "010_fancy-hud");
         assert!(target.join("resource").join("ui").join("hudplayerhealth.res").is_file());
         // A zip-slip entry must never land outside the mod folder.
         assert!(!root.join("evil.txt").exists());

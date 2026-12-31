@@ -1,102 +1,119 @@
-import type { ComponentType } from "react";
-
-import { cn } from "../lib/format";
+import { cn, plural } from "../lib/format";
+import { hasMixedOrder, isNotLoading, useLibrary } from "../lib/library";
 import type { Tf2State } from "../lib/types";
-import { BookmarkIcon, BoxIcon, GridIcon, ShieldIcon, ShirtIcon, SlidersIcon } from "./icons";
+import { Spinner } from "./ui";
 
-export type Route = "browse" | "locker" | "installed" | "config" | "profiles" | "settings";
+export type Route = "browse" | "loadout" | "backpack" | "config" | "profiles" | "settings";
 
-const NAV: { id: Route; label: string; icon: ComponentType<{ className?: string }> }[] = [
-  { id: "browse", label: "Browse", icon: GridIcon },
-  { id: "locker", label: "Locker", icon: ShirtIcon },
-  { id: "installed", label: "Installed", icon: BoxIcon },
-  { id: "config", label: "mastercomfig", icon: ShieldIcon },
-  { id: "profiles", label: "Profiles", icon: BookmarkIcon },
-  { id: "settings", label: "Settings", icon: SlidersIcon },
+const NAV: { id: Route; label: string }[] = [
+  { id: "backpack", label: "Backpack" },
+  { id: "loadout", label: "Loadout" },
+  { id: "browse", label: "Browse mods" },
+  { id: "profiles", label: "Profiles" },
+  { id: "config", label: "Mastercomfig" },
+  { id: "settings", label: "Settings" },
 ];
 
+/** Laid out like TF2's main menu: logo, play, then the menu itself. */
 export default function Sidebar({
   route,
   onNavigate,
   tf2,
   version,
-  onOpenSettings,
+  onLaunch,
+  launching,
+  vanillaActive,
 }: {
   route: Route;
   onNavigate: (route: Route) => void;
   tf2: Tf2State;
   version: string;
-  onOpenSettings: () => void;
+  onLaunch: (vanilla: boolean) => void;
+  launching: boolean;
+  vanillaActive: boolean;
 }) {
-  const detected = Boolean(tf2.tf2Path);
+  const library = useLibrary();
+  const entries = library.entries ?? [];
+  const enabled = entries.filter((entry) => entry.enabled);
+  const attention =
+    entries.filter(isNotLoading).length + library.updates.length + (hasMixedOrder(entries) ? 1 : 0);
+  const found = Boolean(tf2.tf2Path);
 
   return (
-    <aside className="panel-texture flex w-[224px] shrink-0 flex-col border-r border-white/5 bg-ink-950/70">
-      <div className="flex items-center gap-2.5 px-4 pb-4 pt-5">
-        <img src="/icon.png" alt="" className="h-9 w-9 rounded-[10px] ring-1 ring-white/10" />
-        <div className="min-w-0">
-          <p className="font-display text-[13px] tracking-[0.14em] text-cream">MODFORTRESS</p>
-          <p className="text-[11px] text-zinc-500">Team Fortress 2</p>
-        </div>
+    <aside className="flex w-[232px] shrink-0 flex-col bg-well px-4 pb-4 pt-5">
+      <div className="flex items-center gap-2.5 px-1">
+        <img src="/icons/tf2-logo.png" alt="" className="h-8 w-8" />
+        <p className="font-display text-[19px]">ModFortress</p>
       </div>
 
-      <nav className="flex flex-col gap-1 px-2">
-        {NAV.map(({ id, label, icon: Icon }) => {
+      <div className="mt-5 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => onLaunch(false)}
+          disabled={!found || launching || vanillaActive}
+          title={vanillaActive ? "Your mods are set aside. Put them back first." : undefined}
+          className="font-display flex h-14 w-full items-center justify-center gap-3 rounded-[6px] bg-red text-[24px] text-white transition-colors hover:enabled:bg-red-light disabled:opacity-45"
+        >
+          {launching ? <Spinner className="h-5 w-5" /> : null}
+          Play TF2
+        </button>
+        <button
+          type="button"
+          onClick={() => onLaunch(true)}
+          disabled={!found || launching || vanillaActive || enabled.length === 0}
+          title="Sets your mods aside, starts TF2, and puts them back when you quit"
+          className="h-9 w-full rounded-[5px] bg-panel text-[13px] font-semibold text-cream transition-colors hover:enabled:bg-armed disabled:opacity-45"
+        >
+          Play without mods
+        </button>
+      </div>
+
+      <nav className="mt-6 flex flex-col gap-0.5" aria-label="Main">
+        {NAV.map(({ id, label }) => {
           const active = route === id;
           return (
             <button
               key={id}
               type="button"
               onClick={() => onNavigate(id)}
+              aria-current={active ? "page" : undefined}
               className={cn(
-                "group flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition",
-                active
-                  ? "bg-ember-500/12 text-ember-400 ring-1 ring-inset ring-ember-500/25"
-                  : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200",
+                "font-display flex h-11 items-center rounded-[5px] px-3 text-left text-[17px] transition-colors",
+                active ? "bg-tan text-cream" : "text-muted hover:bg-armed hover:text-cream",
               )}
             >
-              <Icon className={cn("h-[18px] w-[18px]", active ? "text-ember-400" : "text-zinc-500 group-hover:text-zinc-300")} />
               {label}
+              {id === "backpack" && attention > 0 && (
+                <span
+                  title={`${plural(attention, "thing")} to look at`}
+                  className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-[4px] bg-strange px-1 font-sans text-[12px] font-bold text-well"
+                >
+                  {attention}
+                </span>
+              )}
             </button>
           );
         })}
       </nav>
 
-      <div className="mt-auto space-y-3 px-3 pb-4">
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="w-full rounded-xl border border-white/5 bg-ink-850 p-3 text-left transition hover:border-white/10 hover:bg-ink-800"
-          title={tf2.tf2Path ?? "TF2 not detected"}
-        >
-          <div className="flex items-center gap-1.5">
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                detected ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" : "bg-amber-400",
-              )}
-            />
-            <p className="text-[11px] font-semibold text-zinc-200">
-              {detected ? "TF2 detected" : "TF2 not found"}
-            </p>
-            <img
-              src="/icons/tf2-logo.png"
-              alt="Team Fortress 2"
-              className="ml-auto h-4 w-4 opacity-80"
-              title="Team Fortress 2"
-            />
-          </div>
-          <p className="mt-1 truncate text-[10.5px] leading-relaxed text-zinc-500" title={tf2.customPath ?? undefined}>
-            {tf2.customPath ?? "Set the game folder in Settings"}
-          </p>
-          {detected && (
-            <p className="mt-1.5 text-[10.5px] text-zinc-600">
-              {tf2.customEntryCount} {tf2.customEntryCount === 1 ? "entry" : "entries"} in tf/custom
-            </p>
-          )}
-        </button>
-        <p className="px-1 text-[10.5px] text-zinc-600">v{version} · MIT</p>
-      </div>
+      <button
+        type="button"
+        onClick={() => onNavigate(found ? "backpack" : "settings")}
+        className="mt-auto rounded-[5px] px-1 text-left text-[12.5px] text-muted hover:text-cream"
+      >
+        {found ? (
+          <>
+            <span className="block font-semibold text-cream">{plural(enabled.length, "mod")} enabled</span>
+            <span className="block">{plural(entries.length - enabled.length, "mod")} disabled</span>
+          </>
+        ) : (
+          <>
+            <span className="block font-semibold text-strange">TF2 not found</span>
+            <span className="block">Choose the game folder</span>
+          </>
+        )}
+        <span className="mt-1 block text-tan-light">Version {version}</span>
+      </button>
     </aside>
   );
 }

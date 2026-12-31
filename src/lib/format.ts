@@ -57,3 +57,7 @@ export function fileExtension(name: string): string {
   const index = name.lastIndexOf(".");
   return index === -1 ? "" : name.slice(index + 1).toUpperCase();
 }
+
+export function plural(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
+}

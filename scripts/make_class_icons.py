@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PIL import Image
 
-ICONS = Path(r"C:\Users\Sonny Taylor\Projects\ModFortress\public\icons")
+ICONS = Path(__file__).resolve().parent.parent / "public" / "icons"
 
 CLASSES = [
     "scout",
